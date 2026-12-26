@@ -724,7 +724,7 @@ fn account_response(state: &AppState, who: &Who, headers: &HeaderMap, status: St
             b.push_str(&format!(
                 "<p class=\"muted\">Ask a person on another Vault server to share some folders with you. They decide. Your request is sent from this server, signed with its key.</p>\
 <form class=\"login\" method=\"post\" action=\"/account/access/request\">{csrf}\
-<label>Who (name@server) <input name=\"target\" value=\"{target}\" placeholder=\"nick@vault.example.org\" required></label>\
+<label>Who (name@server) <input name=\"target\" value=\"{target}\" placeholder=\"quinn@vault.example.org\" required></label>\
 <label>Folders, one per line (leave empty to let them choose) <textarea name=\"paths\" rows=\"3\">{paths}</textarea></label>\
 <label>Level <select name=\"level\"><option value=\"read\">read</option><option value=\"readwrite\"{rw}>read and write</option></select></label>\
 <label>For how many days (empty: no end date) <input name=\"duration\" inputmode=\"numeric\" value=\"{dur}\"></label>\

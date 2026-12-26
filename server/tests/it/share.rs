@@ -20,6 +20,15 @@ async fn api(app: &axum::Router, token: &str, op: &str, body: &str) -> (StatusCo
     (r.status, serde_json::from_str(&r.body).unwrap_or(Value::Null))
 }
 
+/// Every per-user share file under `<data>/shares/`, as text (concatenated).
+fn shares_text(dir: &std::path::Path) -> String {
+    let mut out = String::new();
+    for e in std::fs::read_dir(dir.join("shares")).unwrap().flatten() {
+        out.push_str(&std::fs::read_to_string(e.path()).unwrap());
+    }
+    out
+}
+
 /// Create a share with alice's token and return (id, relative url).
 async fn create(app: &axum::Router, path: &str) -> (String, String) {
     let (s, v) = api(app, ALICE, "share_create", &format!(r#"{{"path":"{path}"}}"#)).await;
@@ -121,14 +130,16 @@ async fn expired_share_is_refused() {
     let url = v["url"].as_str().unwrap().to_string();
     assert_eq!(send(&app, "GET", &url, &[], "").await.status, StatusCode::OK);
     // Push the expiry into the past by editing the stored record.
-    let path = dir.join("shares.toml");
-    let text = std::fs::read_to_string(&path).unwrap();
-    let edited: String = text
-        .lines()
-        .map(|l| if l.starts_with("expires_at") { "expires_at = 1".to_string() } else { l.to_string() })
-        .collect::<Vec<_>>()
-        .join("\n");
-    std::fs::write(&path, edited).unwrap();
+    for e in std::fs::read_dir(dir.join("shares")).unwrap().flatten() {
+        let path = e.path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let edited: String = text
+            .lines()
+            .map(|l| if l.starts_with("expires_at") { "expires_at = 1".to_string() } else { l.to_string() })
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, edited).unwrap();
+    }
     assert_eq!(send(&app, "GET", &url, &[], "").await.status, StatusCode::NOT_FOUND);
 }
 
@@ -191,7 +202,7 @@ async fn shares_are_stored_hashed_and_audited() {
     let secret = url.split("?share=").nth(1).unwrap().to_string();
     send(&app, "GET", &url, &[], "").await;
 
-    let stored = std::fs::read_to_string(dir.join("shares.toml")).unwrap();
+    let stored = shares_text(&dir);
     assert!(!stored.contains(&secret), "secret must not be stored");
     assert!(stored.contains("secret_sha256"));
 

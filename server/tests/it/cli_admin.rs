@@ -103,20 +103,20 @@ fn token_from(out: &str) -> String {
 }
 
 #[test]
-fn nick_gets_a_scoped_token_and_revocation_bites() {
-    let dir = data_dir("cli_admin_nick");
-    ok(&dir, &["add-user", "nick", "--role", "member"], Some("correct horse battery\n"));
-    ok(&dir, &["grant", "add", "--user", "nick", "--folder", "mail/to-nick/", "--access", "readwrite"], None);
-    let listing = ok(&dir, &["grant", "list", "--user", "nick"], None);
-    assert!(listing.contains("mail/to-nick") && listing.contains("readwrite"), "{listing}");
+fn quinn_gets_a_scoped_token_and_revocation_bites() {
+    let dir = data_dir("cli_admin_quinn");
+    ok(&dir, &["add-user", "quinn", "--role", "member"], Some("correct horse battery\n"));
+    ok(&dir, &["grant", "add", "--user", "quinn", "--folder", "mail/to-quinn/", "--access", "readwrite"], None);
+    let listing = ok(&dir, &["grant", "list", "--user", "quinn"], None);
+    assert!(listing.contains("mail/to-quinn") && listing.contains("readwrite"), "{listing}");
 
     // A token cannot be wider than the user.
-    let (s, _, e) = cli(&dir, &["new-token", "--user", "nick", "--root", "notes", "--access", "read", "--label", "bad"], None);
+    let (s, _, e) = cli(&dir, &["new-token", "--user", "quinn", "--root", "notes", "--access", "read", "--label", "bad"], None);
     assert!(!s && e.contains("cannot exceed"), "{e}");
 
     let out = ok(
         &dir,
-        &["new-token", "--user", "nick", "--root", "mail/to-nick/", "--access", "readwrite", "--label", "nick-agent", "--expires-days", "30"],
+        &["new-token", "--user", "quinn", "--root", "mail/to-quinn/", "--access", "readwrite", "--label", "quinn-agent", "--expires-days", "30"],
         None,
     );
     let token = token_from(&out);
@@ -126,16 +126,16 @@ fn nick_gets_a_scoped_token_and_revocation_bites() {
     let toml = fs::read_to_string(dir.join("vault.toml")).unwrap();
     assert!(!toml.contains(&token));
     let lt = ok(&dir, &["list-tokens"], None);
-    assert!(lt.contains("nick-agent") && lt.contains("expires_unix"), "{lt}");
+    assert!(lt.contains("quinn-agent") && lt.contains("expires_unix"), "{lt}");
     assert!(!lt.contains("argon2") && !lt.contains(&token));
     let hash = toml.lines().find(|l| l.starts_with("sha256")).unwrap().split('"').nth(1).unwrap().to_string();
     assert!(!lt.contains(&hash) && !ok(&dir, &["grant", "list"], None).contains(&hash));
 
     let srv = start(&dir);
-    let (st, body) = post(srv.port, "/api/write", &token, r#"{"path":"mail/to-nick/hi.md","content":"hello\n"}"#);
+    let (st, body) = post(srv.port, "/api/write", &token, r#"{"path":"mail/to-quinn/hi.md","content":"hello\n"}"#);
     assert_eq!(st, 200, "{body}");
 
-    let stored = fs::read_to_string(dir.join("notes/mail/to-nick/hi.md")).unwrap();
+    let stored = fs::read_to_string(dir.join("notes/mail/to-quinn/hi.md")).unwrap();
     assert_eq!(stored, "hello\n");
 
     let (st, body) = post(srv.port, "/api/write", &token, r#"{"path":"notes/x.md","content":"nope\n"}"#);
@@ -143,35 +143,35 @@ fn nick_gets_a_scoped_token_and_revocation_bites() {
     assert!(body.contains("forbidden") && !body.contains("Created"), "{body}");
     assert!(!dir.join("notes/notes/x.md").exists());
 
-    ok(&dir, &["revoke-token", "nick-agent"], None);
-    let (st, body) = post(srv.port, "/api/write", &token, r#"{"path":"mail/to-nick/again.md","content":"x\n"}"#);
+    ok(&dir, &["revoke-token", "quinn-agent"], None);
+    let (st, body) = post(srv.port, "/api/write", &token, r#"{"path":"mail/to-quinn/again.md","content":"x\n"}"#);
     assert_eq!(st, 401, "{body}");
     assert!(!body.contains("Created"));
-    assert!(!dir.join("notes/mail/to-nick/again.md").exists());
+    assert!(!dir.join("notes/mail/to-quinn/again.md").exists());
 
     // grant rm
-    ok(&dir, &["grant", "rm", "--user", "nick", "--folder", "mail/to-nick"], None);
-    assert!(ok(&dir, &["grant", "list", "--user", "nick"], None).contains("no grants"));
+    ok(&dir, &["grant", "rm", "--user", "quinn", "--folder", "mail/to-quinn"], None);
+    assert!(ok(&dir, &["grant", "list", "--user", "quinn"], None).contains("no grants"));
 }
 
 #[test]
 fn admin_rule_and_set_password_and_expiry() {
     let dir = data_dir("cli_admin_rules");
-    ok(&dir, &["add-user", "sam", "--role", "owner"], Some("owner password 1\n"));
+    ok(&dir, &["add-user", "morgan", "--role", "owner"], Some("owner password 1\n"));
     // Once an admin exists, changes need --as.
-    let (s, _, e) = cli(&dir, &["add-user", "nick"], Some("another password\n"));
+    let (s, _, e) = cli(&dir, &["add-user", "quinn"], Some("another password\n"));
     assert!(!s && e.contains("--as"), "{e}");
-    ok(&dir, &["add-user", "nick", "--as", "sam"], Some("another password\n"));
+    ok(&dir, &["add-user", "quinn", "--as", "morgan"], Some("another password\n"));
     let before = fs::read_to_string(dir.join("vault.toml")).unwrap();
-    ok(&dir, &["set-password", "nick", "--as", "sam"], Some("a third password\n"));
+    ok(&dir, &["set-password", "quinn", "--as", "morgan"], Some("a third password\n"));
     let after = fs::read_to_string(dir.join("vault.toml")).unwrap();
     assert_ne!(before, after);
     assert!(after.contains("$argon2id$"));
     assert!(fs::metadata(dir.join("vault.toml")).unwrap().len() > 0);
     assert!(!dir.join("vault.toml.tmp").exists());
 
-    ok(&dir, &["grant", "add", "--user", "nick", "--folder", "a", "--access", "read", "--as", "sam"], None);
-    let out = ok(&dir, &["new-token", "--user", "nick", "--root", "a", "--access", "read", "--label", "t1", "--expires-days", "1", "--as", "sam"], None);
+    ok(&dir, &["grant", "add", "--user", "quinn", "--folder", "a", "--access", "read", "--as", "morgan"], None);
+    let out = ok(&dir, &["new-token", "--user", "quinn", "--root", "a", "--access", "read", "--label", "t1", "--expires-days", "1", "--as", "morgan"], None);
     let token = token_from(&out);
     // Force the stored expiry into the past: the token must stop working.
     let toml = fs::read_to_string(dir.join("vault.toml")).unwrap();
@@ -189,34 +189,34 @@ fn admin_rule_and_set_password_and_expiry() {
 #[test]
 fn user_invite_list_disable_enable_delete_cli() {
     let d = data_dir("user-cmds");
-    ok(&d, &["add-user", "sam", "--role", "owner"], Some("correct horse\n"));
-    ok(&d, &["add-user", "nick", "--as", "sam"], Some("correct horse\n"));
+    ok(&d, &["add-user", "morgan", "--role", "owner"], Some("correct horse\n"));
+    ok(&d, &["add-user", "quinn", "--as", "morgan"], Some("correct horse\n"));
     // invite for an account that has a password is a reset invite; link printed once, only hash kept
-    let out = ok(&d, &["user", "invite", "nick", "--as", "sam", "--host", "vault.example"], None);
+    let out = ok(&d, &["user", "invite", "quinn", "--as", "morgan", "--host", "vault.example"], None);
     assert!(out.contains("reset-password") && out.contains("https://vault.example/invite/inv_"), "{out}");
     let token = out.split("/invite/").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
     let secret = token.split_once('.').unwrap().1.to_string();
     let invites = fs::read_to_string(d.join("invites.toml")).unwrap();
     assert!(invites.contains("reset-password") && !invites.contains(&secret));
     // list shows the open invite
-    let l = ok(&d, &["user", "list", "--as", "sam"], None);
-    assert!(l.contains("nick\tmember\tactive\tpassword\tgrants=0\ttokens=0\tinvites=1"), "{l}");
+    let l = ok(&d, &["user", "list", "--as", "morgan"], None);
+    assert!(l.contains("quinn\tmember\tactive\tpassword\tgrants=0\ttokens=0\tinvites=1"), "{l}");
     // last admin guard through the CLI
-    let (s, _, e) = cli(&d, &["user", "disable", "sam", "--as", "sam"], None);
+    let (s, _, e) = cli(&d, &["user", "disable", "morgan", "--as", "morgan"], None);
     assert!(!s && e.contains("last active admin"), "{e}");
     // delete needs disabled and --confirm
-    let (s, _, e) = cli(&d, &["user", "delete", "nick", "--confirm", "nick", "--as", "sam"], None);
+    let (s, _, e) = cli(&d, &["user", "delete", "quinn", "--confirm", "quinn", "--as", "morgan"], None);
     assert!(!s && e.contains("must be disabled"), "{e}");
-    ok(&d, &["user", "disable", "nick", "--as", "sam"], None);
-    assert!(ok(&d, &["user", "list", "--as", "sam"], None).contains("nick\tmember\tdisabled"));
-    ok(&d, &["user", "enable", "nick", "--as", "sam"], None);
-    ok(&d, &["grant", "add", "--user", "nick", "--folder", "shared", "--access", "read", "--as", "sam"], None);
-    ok(&d, &["add-token", "nick", "t1", "--grant", "shared:read", "--as", "sam"], None);
-    ok(&d, &["user", "disable", "nick", "--as", "sam"], None);
-    let (s, _, e) = cli(&d, &["user", "delete", "nick", "--as", "sam"], None);
+    ok(&d, &["user", "disable", "quinn", "--as", "morgan"], None);
+    assert!(ok(&d, &["user", "list", "--as", "morgan"], None).contains("quinn\tmember\tdisabled"));
+    ok(&d, &["user", "enable", "quinn", "--as", "morgan"], None);
+    ok(&d, &["grant", "add", "--user", "quinn", "--folder", "shared", "--access", "read", "--as", "morgan"], None);
+    ok(&d, &["add-token", "quinn", "t1", "--grant", "shared:read", "--as", "morgan"], None);
+    ok(&d, &["user", "disable", "quinn", "--as", "morgan"], None);
+    let (s, _, e) = cli(&d, &["user", "delete", "quinn", "--as", "morgan"], None);
     assert!(!s && e.contains("--confirm"), "{e}");
-    let out = ok(&d, &["user", "delete", "nick", "--confirm", "nick", "--as", "sam"], None);
+    let out = ok(&d, &["user", "delete", "quinn", "--confirm", "quinn", "--as", "morgan"], None);
     assert!(out.contains("1 token(s), 1 invite(s) removed"), "{out}");
-    assert!(!ok(&d, &["user", "list", "--as", "sam"], None).contains("nick"));
-    assert!(!ok(&d, &["list-tokens", "--as", "sam"], None).contains("t1"));
+    assert!(!ok(&d, &["user", "list", "--as", "morgan"], None).contains("quinn"));
+    assert!(!ok(&d, &["list-tokens", "--as", "morgan"], None).contains("t1"));
 }

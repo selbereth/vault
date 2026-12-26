@@ -82,7 +82,7 @@ fn local_user_names(store: &Store) -> Vec<String> {
 }
 
 /// Like `resolve`, but never a peer mount when the alias equals (ignoring ASCII case) a local
-/// user name: `@nick/...` is then the local share namespace (S18), handled by the local branch.
+/// user name: `@quinn/...` is then the local share namespace (S18), handled by the local branch.
 /// Everything that forwards to a peer must use this instead of `resolve`.
 pub fn resolve_for(store: &Store, path: &str) -> Option<Mount> {
     let m = resolve(path)?;
@@ -730,9 +730,9 @@ pub(crate) fn cause_of(e: &VaultError) -> Option<String> {
 mod editor_names {
     #[test]
     fn a_bare_name_from_a_peer_is_qualified_with_its_server() {
-        let mut v = serde_json::json!({ "last_edited_by": "nick", "entries": [{ "last_edited_by": "sam@here.example" }] });
+        let mut v = serde_json::json!({ "last_edited_by": "quinn", "entries": [{ "last_edited_by": "morgan@here.example" }] });
         super::rewrite_paths(&mut v, "bob", "bob.example");
-        assert_eq!(v["last_edited_by"], "nick@bob.example");
-        assert_eq!(v["entries"][0]["last_edited_by"], "sam@here.example");
+        assert_eq!(v["last_edited_by"], "quinn@bob.example");
+        assert_eq!(v["entries"][0]["last_edited_by"], "morgan@here.example");
     }
 }

@@ -16,21 +16,21 @@ use vault::user_shares::{self, UserShares};
 const NOW: u64 = 1_000;
 const T0: u64 = 1_765_600_000;
 
-const NICK_OK: &str = "[[users]]\nname = \"nick\"\ngrants = [{ folder = \"nick\", access = \"readwrite\" }]\n";
-const NICK_DISABLED: &str = "[[users]]\nname = \"nick\"\nstatus = \"disabled\"\ngrants = [{ folder = \"nick\", access = \"readwrite\" }]\n";
-const NICK_DELETED: &str = "";
-const NICK_CUT: &str = "[[users]]\nname = \"nick\"\ngrants = [{ folder = \"nick/other\", access = \"readwrite\" }]\n";
-const NICK_NO_GRANTS: &str = "[[users]]\nname = \"nick\"\ngrants = []\n";
+const QUINN_OK: &str = "[[users]]\nname = \"quinn\"\ngrants = [{ folder = \"quinn\", access = \"readwrite\" }]\n";
+const QUINN_DISABLED: &str = "[[users]]\nname = \"quinn\"\nstatus = \"disabled\"\ngrants = [{ folder = \"quinn\", access = \"readwrite\" }]\n";
+const QUINN_DELETED: &str = "";
+const QUINN_CUT: &str = "[[users]]\nname = \"quinn\"\ngrants = [{ folder = \"quinn/other\", access = \"readwrite\" }]\n";
+const QUINN_NO_GRANTS: &str = "[[users]]\nname = \"quinn\"\ngrants = []\n";
 
-fn cfg(nick: &str, ann_status: &str) -> Config {
+fn cfg(quinn: &str, ann_status: &str) -> Config {
     Config::parse(&format!(
         r#"
 [[users]]
-name = "sam"
+name = "morgan"
 role = "admin"
 grants = [{{ folder = "", access = "readwrite" }}]
 
-{nick}
+{quinn}
 [[users]]
 name = "ann"
 {ann_status}
@@ -45,14 +45,14 @@ fn fixture(name: &str) -> (std::path::PathBuf, Store) {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("notes")).unwrap();
     fs::write(dir.join("vault.toml"), "").unwrap();
-    seed(&dir, "nick/plans/a.md", "plan a\n");
+    seed(&dir, "quinn/plans/a.md", "plan a\n");
     seed(&dir, "ann/own.md", "ann\n");
     (dir.clone(), Store::open(&dir).unwrap())
 }
 
 fn add_local(dir: &std::path::Path) -> String {
     let mut t = UserShares::load(dir).unwrap();
-    let id = t.add("nick", "nick/plans", "ann", Access::Read, 10).unwrap();
+    let id = t.add("quinn", "quinn/plans", "ann", Access::Read, 10).unwrap();
     t.save(dir).unwrap();
     id
 }
@@ -60,7 +60,7 @@ fn add_local(dir: &std::path::Path) -> String {
 /// Ann's recipient principal under `c`, and whether the shared path reads / is listed.
 fn local_state(c: &Config, store: &Store, dir: &std::path::Path) -> (bool, bool) {
     let a = store.with_shares(c, &c.session_principal("ann").unwrap(), NOW).expect("with_shares");
-    let reads = store.read(&a, "nick/plans/a.md").is_ok();
+    let reads = store.read(&a, "quinn/plans/a.md").is_ok();
     let caller: Token = c.session_principal("ann").unwrap();
     let listed = shared_with_me(c, store, dir, &caller, NOW).unwrap()["shared"].as_array().unwrap().len() == 1;
     assert_eq!(reads, !user_shares::active_paths_for(c, store, "ann", NOW).is_empty());
@@ -73,9 +73,9 @@ fn local_state(c: &Config, store: &Store, dir: &std::path::Path) -> (bool, bool)
 fn local_owner_disabled_dead_and_reenabled_works() {
     let (dir, store) = fixture("local-dis");
     add_local(&dir);
-    assert_eq!(local_state(&cfg(NICK_OK, ""), &store, &dir), (true, true));
-    assert_eq!(local_state(&cfg(NICK_DISABLED, ""), &store, &dir), (false, false));
-    assert_eq!(local_state(&cfg(NICK_OK, ""), &store, &dir), (true, true), "re-enabled works again");
+    assert_eq!(local_state(&cfg(QUINN_OK, ""), &store, &dir), (true, true));
+    assert_eq!(local_state(&cfg(QUINN_DISABLED, ""), &store, &dir), (false, false));
+    assert_eq!(local_state(&cfg(QUINN_OK, ""), &store, &dir), (true, true), "re-enabled works again");
     assert_eq!(UserShares::load(&dir).unwrap().shares.len(), 1, "row kept");
 }
 
@@ -83,7 +83,7 @@ fn local_owner_disabled_dead_and_reenabled_works() {
 fn local_owner_deleted_dead() {
     let (dir, store) = fixture("local-del");
     add_local(&dir);
-    assert_eq!(local_state(&cfg(NICK_DELETED, ""), &store, &dir), (false, false));
+    assert_eq!(local_state(&cfg(QUINN_DELETED, ""), &store, &dir), (false, false));
     assert_eq!(UserShares::load(&dir).unwrap().shares.len(), 1, "row kept");
 }
 
@@ -91,22 +91,22 @@ fn local_owner_deleted_dead() {
 fn local_owner_grants_no_longer_cover_path_dead() {
     let (dir, store) = fixture("local-cut");
     add_local(&dir);
-    assert_eq!(local_state(&cfg(NICK_CUT, ""), &store, &dir), (false, false));
-    assert_eq!(local_state(&cfg(NICK_NO_GRANTS, ""), &store, &dir), (false, false));
-    assert_eq!(local_state(&cfg(NICK_OK, ""), &store, &dir), (true, true));
+    assert_eq!(local_state(&cfg(QUINN_CUT, ""), &store, &dir), (false, false));
+    assert_eq!(local_state(&cfg(QUINN_NO_GRANTS, ""), &store, &dir), (false, false));
+    assert_eq!(local_state(&cfg(QUINN_OK, ""), &store, &dir), (true, true));
 }
 
 #[test]
 fn local_grantee_disabled_dead() {
     let (dir, store) = fixture("local-grantee");
     add_local(&dir);
-    let c = cfg(NICK_OK, "status = \"disabled\"");
+    let c = cfg(QUINN_OK, "status = \"disabled\"");
     // a disabled user has no session principal; nothing may be listed or read for them
     assert!(c.session_principal("ann").is_none() || !c.user("ann").unwrap().is_active());
     assert!(!c.user("ann").unwrap().is_active());
     if let Some(p) = c.session_principal("ann") {
         let a = store.with_shares(&c, &p, NOW);
-        assert!(a.map(|a| store.read(&a, "nick/plans/a.md").is_err()).unwrap_or(true));
+        assert!(a.map(|a| store.read(&a, "quinn/plans/a.md").is_err()).unwrap_or(true));
     }
     assert_eq!(UserShares::load(&dir).unwrap().shares.len(), 1);
 }
@@ -115,10 +115,10 @@ fn local_grantee_disabled_dead() {
 fn local_revoked_row_dead() {
     let (dir, store) = fixture("local-rev");
     let id = add_local(&dir);
-    let c = cfg(NICK_OK, "");
+    let c = cfg(QUINN_OK, "");
     assert_eq!(local_state(&c, &store, &dir), (true, true));
     let mut t = UserShares::load(&dir).unwrap();
-    assert!(t.revoke(&id, "nick", 500));
+    assert!(t.revoke(&id, "quinn", 500));
     t.save(&dir).unwrap();
     assert_eq!(local_state(&c, &store, &dir), (false, false));
 }
@@ -127,7 +127,7 @@ fn local_revoked_row_dead() {
 
 fn fed_row(folder: &str) -> PeerGrant {
     let mut t = PeerGrants::default();
-    t.add_delegated("kid@s1.example", folder, Access::Read, "nick", None, T0, None).unwrap().clone()
+    t.add_delegated("kid@s1.example", folder, Access::Read, "quinn", None, T0, None).unwrap().clone()
 }
 
 /// (effective rows, opened private paths)
@@ -139,23 +139,23 @@ fn fed_state(c: &Config, rows: Vec<PeerGrant>) -> (usize, usize) {
 
 #[test]
 fn fed_owner_disabled_dead_and_reenabled_works() {
-    let r = fed_row("nick/plans");
-    assert_eq!(fed_state(&cfg(NICK_OK, ""), vec![r.clone()]), (1, 1));
-    assert_eq!(fed_state(&cfg(NICK_DISABLED, ""), vec![r.clone()]), (0, 0));
-    assert_eq!(fed_state(&cfg(NICK_OK, ""), vec![r]), (1, 1));
+    let r = fed_row("quinn/plans");
+    assert_eq!(fed_state(&cfg(QUINN_OK, ""), vec![r.clone()]), (1, 1));
+    assert_eq!(fed_state(&cfg(QUINN_DISABLED, ""), vec![r.clone()]), (0, 0));
+    assert_eq!(fed_state(&cfg(QUINN_OK, ""), vec![r]), (1, 1));
 }
 
 #[test]
 fn fed_owner_deleted_dead() {
-    assert_eq!(fed_state(&cfg(NICK_DELETED, ""), vec![fed_row("nick/plans")]), (0, 0));
+    assert_eq!(fed_state(&cfg(QUINN_DELETED, ""), vec![fed_row("quinn/plans")]), (0, 0));
 }
 
 #[test]
 fn fed_owner_grants_no_longer_cover_path_dead() {
-    let r = fed_row("nick/plans");
-    assert_eq!(fed_state(&cfg(NICK_CUT, ""), vec![r.clone()]), (0, 0));
-    assert_eq!(fed_state(&cfg(NICK_NO_GRANTS, ""), vec![r.clone()]), (0, 0));
-    assert_eq!(fed_state(&cfg(NICK_OK, ""), vec![r]), (1, 1));
+    let r = fed_row("quinn/plans");
+    assert_eq!(fed_state(&cfg(QUINN_CUT, ""), vec![r.clone()]), (0, 0));
+    assert_eq!(fed_state(&cfg(QUINN_NO_GRANTS, ""), vec![r.clone()]), (0, 0));
+    assert_eq!(fed_state(&cfg(QUINN_OK, ""), vec![r]), (1, 1));
 }
 
 #[test]
@@ -164,11 +164,11 @@ fn fed_revoked_row_dead() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let mut t = PeerGrants::default();
-    let id = t.add_delegated("kid@s1.example", "nick/plans", Access::Read, "nick", None, T0, None).unwrap().id.clone();
+    let id = t.add_delegated("kid@s1.example", "quinn/plans", Access::Read, "quinn", None, T0, None).unwrap().id.clone();
     assert_eq!(t.active_for("kid@s1.example", T0 + 1).len(), 1);
     t.revoke(&id, T0 + 5).unwrap();
     assert!(t.active_for("kid@s1.example", T0 + 10).is_empty());
-    let c = cfg(NICK_OK, "");
+    let c = cfg(QUINN_OK, "");
     assert_eq!(fed_state(&c, t.active_for("kid@s1.example", T0 + 10)), (0, 0));
 }
 
@@ -178,9 +178,9 @@ fn link() -> ShareRecord {
     ShareRecord {
         id: "shl_test".into(),
         secret_sha256: sha256_hex(b"shl_test_secret"),
-        target: "nick/plans".into(),
+        target: "quinn/plans".into(),
         kind: "folder".into(),
-        created_by: "nick".into(),
+        created_by: "quinn".into(),
         created_via_token: String::new(),
         created_at: 1,
         expires_at: 0,
@@ -191,20 +191,20 @@ fn link() -> ShareRecord {
 
 #[test]
 fn public_owner_disabled_dead_and_reenabled_works() {
-    assert!(principal(&link(), &cfg(NICK_OK, "")).is_some());
-    assert!(principal(&link(), &cfg(NICK_DISABLED, "")).is_none());
-    assert!(principal(&link(), &cfg(NICK_OK, "")).is_some());
+    assert!(principal(&link(), &cfg(QUINN_OK, "")).is_some());
+    assert!(principal(&link(), &cfg(QUINN_DISABLED, "")).is_none());
+    assert!(principal(&link(), &cfg(QUINN_OK, "")).is_some());
 }
 
 #[test]
 fn public_owner_deleted_dead() {
-    assert!(principal(&link(), &cfg(NICK_DELETED, "")).is_none());
+    assert!(principal(&link(), &cfg(QUINN_DELETED, "")).is_none());
 }
 
 #[test]
 fn public_owner_grants_no_longer_cover_path_dead() {
-    assert!(principal(&link(), &cfg(NICK_CUT, "")).is_none());
-    assert!(principal(&link(), &cfg(NICK_NO_GRANTS, "")).is_none());
+    assert!(principal(&link(), &cfg(QUINN_CUT, "")).is_none());
+    assert!(principal(&link(), &cfg(QUINN_NO_GRANTS, "")).is_none());
 }
 
 #[test]

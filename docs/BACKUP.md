@@ -8,7 +8,7 @@ pairings (once implemented) break.
 
 - `vault.toml` (SECRET): config with user and token hashes.
 - `audit.log` (SECRET): access log.
-- `shares.toml` (SECRET): hashes of share-link secrets.
+- `shares/<user>.toml` (SECRET): hashes of share-link secrets, one file per user (`user-shares/<owner>.toml`: owner-made local shares; not secret, but private).
 - the notes and per-folder data (private).
 
 ## Backup (server keeps running)

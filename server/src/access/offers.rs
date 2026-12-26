@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use crate::{
     access::{
         inbound::{self, bad_body, forbidden, load_policy, AccessCtx, IntroBody, HOST_PENDING_TOTAL, SENDER_PER_DAY},
+        settings,
         model::check_level,
         outbound::{self, OutCtx},
         store::AccessStore,
@@ -53,7 +54,6 @@ const KEEP_SECS: u64 = 90 * 86_400;
 const PENDING_PER_USER: usize = 20;
 const OUT_FILE: &str = "offers-out.json";
 const IN_FILE: &str = "offers-in.json";
-const TRUST_FILE: &str = "offer-trust.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -106,12 +106,6 @@ impl Book {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct Trust {
-    #[serde(default)]
-    entries: Vec<(String, String)>,
-}
-
 fn level_str(l: Access) -> &'static str {
     if l == Access::ReadWrite {
         "readwrite"
@@ -140,19 +134,18 @@ pub fn waiting(data_dir: &Path, user: &str, now: u64) -> Result<Vec<Offer>> {
 
 /// Senders whose offers `user` accepts without being asked.
 pub fn trusted(data_dir: &Path, user: &str) -> Result<Vec<String>> {
-    let t: Trust = AccessStore::open(data_dir)?.load(TRUST_FILE)?;
-    Ok(t.entries.into_iter().filter(|(u, _)| u == user).map(|(_, f)| f).collect())
+    settings::load_trust(data_dir, user)
 }
 
 pub fn set_trusted(data_dir: &Path, user: &str, from: &str, on: bool) -> Result<()> {
     let store = AccessStore::open(data_dir)?;
     let _g = store.lock()?;
-    let mut t: Trust = store.load(TRUST_FILE)?;
-    t.entries.retain(|(u, f)| !(u == user && f == from));
+    let mut list = settings::load_trust(data_dir, user)?;
+    list.retain(|f| f != from);
     if on {
-        t.entries.push((user.to_string(), from.to_string()));
+        list.push(from.to_string());
     }
-    store.save(TRUST_FILE, &t)
+    settings::save_trust(data_dir, user, &list)
 }
 
 /// Hosts named by an offer that is still live, for `prune_introduced`. Caller holds the lock.
@@ -162,12 +155,12 @@ pub(crate) fn live_hosts(store: &AccessStore, now: u64) -> Result<Vec<String>> {
         let b: Book = store.load(f)?;
         out.extend(b.offers.iter().filter(|o| o.open(now) || o.status == OfferStatus::Accepted).map(|o| o.host().to_string()));
     }
-    let t: Trust = store.load(TRUST_FILE)?;
-    out.extend(t.entries.iter().filter_map(|(_, f)| f.rsplit_once('@').map(|(_, h)| h.to_string())));
+    // The store's directory is `<data>/access`, so its parent is the data directory.
+    out.extend(settings::trust_hosts(store.dir().parent().unwrap_or(store.dir())));
     Ok(out)
 }
 
-/// Drop every offer and trust mark of a deleted user (names can be reused). Caller holds the lock.
+/// Drop every offer of a deleted user (names can be reused). Their trust is `settings::forget_user`. Caller holds the lock.
 pub(crate) fn forget_user(store: &AccessStore, name: &str) -> Result<()> {
     for f in [OUT_FILE, IN_FILE] {
         let mut b: Book = store.load(f)?;
@@ -176,12 +169,6 @@ pub(crate) fn forget_user(store: &AccessStore, name: &str) -> Result<()> {
         if b.offers.len() != n {
             store.save(f, &b)?;
         }
-    }
-    let mut t: Trust = store.load(TRUST_FILE)?;
-    let n = t.entries.len();
-    t.entries.retain(|(u, _)| u != name);
-    if t.entries.len() != n {
-        store.save(TRUST_FILE, &t)?;
     }
     Ok(())
 }
@@ -472,7 +459,8 @@ async fn offer_flow(state: &Arc<AppState>, pctx: &Arc<PeerCtx>, actx: &Arc<Acces
         if !admitted {
             return reply("pending");
         }
-        let trusted = trusted(data_dir, &b.to)?.contains(&acting);
+        // A trust file that cannot be read trusts nobody: the offer waits for the user.
+        let trusted = trusted(data_dir, &b.to).is_ok_and(|list| list.contains(&acting));
         let offer = Offer {
             id: b.offer_id.clone(), user: b.to.clone(), other: acting.clone(), path: b.path.clone(), level,
             created_at: now, expires_at: now + OFFER_TTL_SECS, share_expires_at: b.share_expires_at,

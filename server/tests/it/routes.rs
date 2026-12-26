@@ -72,6 +72,15 @@ fn table() -> Vec<Route> {
         r("/account/shares/revoke", "POST", "/account/shares/revoke", "{}", 303, false), // to /login
         r("/account/shares/offer", "POST", "/account/shares/offer", "{}", 303, false), // to /login
         r("/account/shares/trust", "POST", "/account/shares/trust", "{}", 303, false), // to /login
+        r("/account/hooks", "GET", "/account/hooks", "", 303, false),
+        r("/account/hooks", "POST", "/account/hooks", "{}", 303, false), // to /login
+        r("/account/hooks/remove", "POST", "/account/hooks/remove", "{}", 303, false), // to /login
+        r("/account/hooks/test", "POST", "/account/hooks/test", "{}", 303, false), // to /login
+        r("/account/hooks/secret/{name}", "GET", "/account/hooks/secret/x", "", 303, false), // to /login
+        r("/account/hooks/secret/{name}", "POST", "/account/hooks/secret/x", "{}", 303, false), // to /login
+        r("/account/schemas", "GET", "/account/schemas", "", 303, false), // to /login
+        r("/account/schemas", "POST", "/account/schemas", "{}", 303, false), // to /login
+        r("/account/schemas/remove", "POST", "/account/schemas/remove", "{}", 303, false), // to /login
         r("/account/password", "POST", "/account/password", "{}", 303, false), // to /login
         r("/account/tokens", "POST", "/account/tokens", "{}", 303, false), // to /login
         r("/account/tokens/revoke", "POST", "/account/tokens/revoke", "{}", 303, false), // to /login
@@ -92,16 +101,16 @@ fn table() -> Vec<Route> {
         r("/v1/admin/users", "POST", "/v1/admin/users", "{}", 401, false),
         r("/v1/admin/users/bulk", "POST", "/v1/admin/users/bulk", "{}", 401, false),
         r("/v1/admin/users/audit", "GET", "/v1/admin/users/audit", "", 401, false),
-        r("/v1/admin/users/{name}", "GET", "/v1/admin/users/nick", "", 401, false),
-        r("/v1/admin/users/{name}", "PATCH", "/v1/admin/users/nick", "{}", 401, false),
-        r("/v1/admin/users/{name}", "DELETE", "/v1/admin/users/nick", "", 401, false),
-        r("/v1/admin/users/{name}/grants", "GET", "/v1/admin/users/nick/grants", "", 401, false),
-        r("/v1/admin/users/{name}/grants", "POST", "/v1/admin/users/nick/grants", "{}", 401, false),
-        r("/v1/admin/users/{name}/grants", "DELETE", "/v1/admin/users/nick/grants", "", 401, false),
-        r("/v1/admin/users/{name}/invites", "GET", "/v1/admin/users/nick/invites", "", 401, false),
-        r("/v1/admin/users/{name}/invites", "POST", "/v1/admin/users/nick/invites", "{}", 401, false),
-        r("/v1/admin/users/{name}/tokens", "GET", "/v1/admin/users/nick/tokens", "", 401, false),
-        r("/v1/admin/users/{name}/tokens", "POST", "/v1/admin/users/nick/tokens", "{}", 401, false),
+        r("/v1/admin/users/{name}", "GET", "/v1/admin/users/quinn", "", 401, false),
+        r("/v1/admin/users/{name}", "PATCH", "/v1/admin/users/quinn", "{}", 401, false),
+        r("/v1/admin/users/{name}", "DELETE", "/v1/admin/users/quinn", "", 401, false),
+        r("/v1/admin/users/{name}/grants", "GET", "/v1/admin/users/quinn/grants", "", 401, false),
+        r("/v1/admin/users/{name}/grants", "POST", "/v1/admin/users/quinn/grants", "{}", 401, false),
+        r("/v1/admin/users/{name}/grants", "DELETE", "/v1/admin/users/quinn/grants", "", 401, false),
+        r("/v1/admin/users/{name}/invites", "GET", "/v1/admin/users/quinn/invites", "", 401, false),
+        r("/v1/admin/users/{name}/invites", "POST", "/v1/admin/users/quinn/invites", "{}", 401, false),
+        r("/v1/admin/users/{name}/tokens", "GET", "/v1/admin/users/quinn/tokens", "", 401, false),
+        r("/v1/admin/users/{name}/tokens", "POST", "/v1/admin/users/quinn/tokens", "{}", 401, false),
         r("/v1/admin/invites/{id}/revoke", "POST", "/v1/admin/invites/inv_x/revoke", "{}", 401, false),
         r("/v1/admin/tokens/{label}/revoke", "POST", "/v1/admin/tokens/x/revoke", "{}", 401, false),
         // Admin pages (A3): a session of an admin is needed; anyone else goes to /login.
@@ -109,8 +118,8 @@ fn table() -> Vec<Route> {
         r("/admin/users/new", "GET", "/admin/users/new", "", 303, false),
         r("/admin/users/new", "POST", "/admin/users/new", "{}", 303, false),
         r("/admin/users/audit", "GET", "/admin/users/audit", "", 303, false),
-        r("/admin/users/{name}", "GET", "/admin/users/nick", "", 303, false),
-        r("/admin/users/{name}/{action}", "POST", "/admin/users/nick/role", "{}", 303, false),
+        r("/admin/users/{name}", "GET", "/admin/users/quinn", "", 303, false),
+        r("/admin/users/{name}/{action}", "POST", "/admin/users/quinn/role", "{}", 303, false),
         r("/admin/reauth", "GET", "/admin/reauth", "", 303, false),
         r("/admin/reauth", "POST", "/admin/reauth", "{}", 303, false),
         // Access-request pages (B5): a session is needed; anyone else goes to /login.
@@ -343,7 +352,7 @@ async fn secrets_have_the_documented_formats_and_are_not_repeated() {
         assert!(secrets.insert(secret));
     }
     // Only a hash of the secret is stored.
-    let shares = fs::read_to_string(dir.join("shares.toml")).unwrap();
+    let shares: String = fs::read_dir(dir.join("shares")).unwrap().flatten().map(|e| fs::read_to_string(e.path()).unwrap()).collect();
     for s in &secrets {
         assert!(!shares.contains(s.as_str()), "share secret stored in clear");
     }

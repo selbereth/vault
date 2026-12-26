@@ -216,7 +216,8 @@ async fn an_unknown_target_user_gets_the_same_reply_as_a_known_one() {
     assert_eq!(sa.json()["status"], "pending");
     // A user who blocks the sender is treated like an unknown one.
     fs::create_dir_all(s.dir.join("access")).unwrap();
-    fs::write(s.dir.join("access/policy.toml"), "[zed]\nblock_hosts = [\"bob.example\"]\n").unwrap();
+    fs::create_dir_all(s.dir.join("access/policy")).unwrap();
+    fs::write(s.dir.join("access/policy/zed.toml"), "block_hosts = [\"bob.example\"]\n").unwrap();
     let z = rid(12);
     let c = s.post("request", "u5", &req_body(&z, "zed", BRO, "read")).await;
     assert_eq!(c.status, 202);

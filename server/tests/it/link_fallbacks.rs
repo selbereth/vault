@@ -92,8 +92,8 @@ fn two_homes(name: &str) -> (std::path::PathBuf, Store, Config) {
     let cfg = format!(
         r#"
 [[users]]
-name = "nick"
-grants = [{{ folder = "nick", access = "readwrite" }}]
+name = "quinn"
+grants = [{{ folder = "quinn", access = "readwrite" }}]
 
 [[users]]
 name = "ann"
@@ -109,10 +109,10 @@ grants = [{{ folder = "ann", access = "readwrite" }}]
     );
     fs::write(dir.join("vault.toml"), cfg).unwrap();
     seed(&dir, "ann/a.md", "[[projects/van-ness-sale]] [[memory/secret/s]] [[plans/b]]");
-    seed(&dir, "nick/projects/van-ness-sale/van-ness-sale.md", "private");
-    seed(&dir, "nick/secret/s.md", "---\npermalink: secret/s\n---\nprivate");
-    seed(&dir, "nick/plans/a.md", "shared");
-    seed(&dir, "nick/plans/b.md", "unshared sibling");
+    seed(&dir, "quinn/projects/van-ness-sale/van-ness-sale.md", "private");
+    seed(&dir, "quinn/secret/s.md", "---\npermalink: secret/s\n---\nprivate");
+    seed(&dir, "quinn/plans/a.md", "shared");
+    seed(&dir, "quinn/plans/b.md", "unshared sibling");
     let store = Store::open(&dir).unwrap();
     let c = Config::load(&dir.join("vault.toml")).unwrap();
     (dir, store, c)
@@ -133,7 +133,7 @@ fn unreadable_home_stays_unresolved() {
 fn share_viewer_gets_no_hits_outside_share() {
     let (dir, store, cfg) = two_homes("share");
     let mut sh = UserShares::load(&dir).unwrap();
-    sh.add("nick", "nick/plans/a.md", "ann", Access::Read, 10).unwrap();
+    sh.add("quinn", "quinn/plans/a.md", "ann", Access::Read, 10).unwrap();
     sh.save(&dir).unwrap();
     let t = store.with_shares(&cfg, &cfg.session_principal("ann").unwrap(), 1_000).unwrap();
     // suffix hit only inside the share is fine; everything outside stays unresolved
@@ -143,7 +143,7 @@ fn share_viewer_gets_no_hits_outside_share() {
         let (s, p, _) = status(&store, &t, "ann/c.md", i);
         assert_eq!(s, *w, "{i}");
         if i == 0 {
-            assert_eq!(p.as_deref(), Some("nick/plans/a.md"));
+            assert_eq!(p.as_deref(), Some("quinn/plans/a.md"));
         }
     }
 }

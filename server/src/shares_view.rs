@@ -49,36 +49,36 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/account/shares/trust", post(untrust_post).layer(lim))
 }
 
-type Pairs = Vec<(String, String)>;
+pub(crate) type Pairs = Vec<(String, String)>;
 
-fn field<'a>(p: &'a Pairs, k: &str) -> &'a str {
+pub(crate) fn field<'a>(p: &'a Pairs, k: &str) -> &'a str {
     p.iter().find(|(n, _)| n == k).map(|(_, v)| v.trim()).unwrap_or("")
 }
 
-struct Who {
-    user: String,
-    ip: String,
-    token: Token,
+pub(crate) struct Who {
+    pub(crate) user: String,
+    pub(crate) ip: String,
+    pub(crate) token: Token,
 }
 
-fn redirect(to: &str) -> Response {
+pub(crate) fn redirect(to: &str) -> Response {
     view::respond(StatusCode::SEE_OTHER, String::new(), &[("location", to.to_string())])
 }
 
-fn plain(status: StatusCode, title: &str, msg: &str) -> Response {
+pub(crate) fn plain(status: StatusCode, title: &str, msg: &str) -> Response {
     view::respond(status, view::text_page(title, msg), &[])
 }
 
-async fn run<F: FnOnce() -> Response + Send + 'static>(f: F) -> Response {
+pub(crate) async fn run<F: FnOnce() -> Response + Send + 'static>(f: F) -> Response {
     tokio::task::spawn_blocking(f).await.unwrap_or_else(|_| plain(StatusCode::INTERNAL_SERVER_ERROR, "Error", "worker failed"))
 }
 
-fn login_redirect(uri: &str) -> Response {
+pub(crate) fn login_redirect(uri: &str) -> Response {
     let next: String = uri.chars().filter(|c| c.is_ascii_alphanumeric() || "/-_.".contains(*c)).collect();
     redirect(&format!("/login?next={}", next.replace('/', "%2F")))
 }
 
-fn gate(state: &AppState, headers: &HeaderMap, peer: &Peer, uri: &str) -> std::result::Result<Who, Response> {
+pub(crate) fn gate(state: &AppState, headers: &HeaderMap, peer: &Peer, uri: &str) -> std::result::Result<Who, Response> {
     let ip = state.client_ip(headers, peer.0);
     let Some(user) = auth::session_user(state, headers) else { return Err(login_redirect(uri)) };
     let cfg = state.config();
@@ -86,7 +86,7 @@ fn gate(state: &AppState, headers: &HeaderMap, peer: &Peer, uri: &str) -> std::r
     Ok(Who { user, ip, token })
 }
 
-fn origin_ok(cfg: &Config, headers: &HeaderMap) -> bool {
+pub(crate) fn origin_ok(cfg: &Config, headers: &HeaderMap) -> bool {
     let Some(o) = headers.get(header::ORIGIN) else { return true };
     let Ok(o) = o.to_str() else { return false };
     let host = o.strip_prefix("https://").or_else(|| o.strip_prefix("http://")).unwrap_or("");
@@ -97,7 +97,7 @@ fn origin_ok(cfg: &Config, headers: &HeaderMap) -> bool {
     same(headers.get(header::HOST)) || same(headers.get("x-forwarded-host")) || cfg.peer_host.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(host))
 }
 
-fn post_prelude(state: &AppState, headers: &HeaderMap, peer: &Peer, body: &[u8], uri: &str, action: &str) -> std::result::Result<(Who, Pairs), Response> {
+pub(crate) fn post_prelude(state: &AppState, headers: &HeaderMap, peer: &Peer, body: &[u8], uri: &str, action: &str) -> std::result::Result<(Who, Pairs), Response> {
     let who = gate(state, headers, peer, uri)?;
     let pairs: Pairs = match serde_urlencoded::from_bytes(body) {
         Ok(p) => p,
@@ -110,11 +110,11 @@ fn post_prelude(state: &AppState, headers: &HeaderMap, peer: &Peer, body: &[u8],
     Ok((who, pairs))
 }
 
-fn banner(ok: bool, msg: &str) -> String {
+pub(crate) fn banner(ok: bool, msg: &str) -> String {
     format!("<p class=\"{}\" role=\"{}\">{}</p>", if ok { "ok" } else { "error" }, if ok { "status" } else { "alert" }, esc(msg))
 }
 
-fn err_status(e: &VaultError) -> StatusCode {
+pub(crate) fn err_status(e: &VaultError) -> StatusCode {
     StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_REQUEST)
 }
 

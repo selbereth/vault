@@ -27,7 +27,7 @@ fn tmp(name: &str) -> PathBuf {
 const T0: u64 = 1_765_600_000;
 
 fn users() -> Vec<String> {
-    vec!["sam".to_string(), "nick".to_string()]
+    vec!["morgan".to_string(), "quinn".to_string()]
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn invite_expiry_is_a_named_choice_and_unknown_values_list_the_options() {
 fn alias_collision_with_a_local_user_is_refused() {
     let mut r = Registry::default();
     let key = Identity::generate().public_b64();
-    let e = r.add_pending("host-b.example", &key, Some("sam"), &users(), T0).unwrap_err();
+    let e = r.add_pending("host-b.example", &key, Some("morgan"), &users(), T0).unwrap_err();
     assert_eq!(e.kind, Kind::Conflict);
     assert!(e.message.contains("local user"), "{}", e.message);
     assert!(r.peers.is_empty());
@@ -98,7 +98,7 @@ fn alias_collision_with_a_local_user_is_refused() {
     assert_eq!(e.kind, Kind::Conflict);
     // Bad shapes are rejected.
     assert_eq!(r.add_pending("other.example", &key2, Some("A"), &users(), T0).unwrap_err().kind, Kind::BadRequest);
-    assert_eq!(r.set_alias("host-b.example", "nick", &users()).unwrap_err().kind, Kind::Conflict);
+    assert_eq!(r.set_alias("host-b.example", "quinn", &users()).unwrap_err().kind, Kind::Conflict);
     r.set_alias("host-b.example", "brother", &users()).unwrap();
     assert_eq!(r.peer_by_alias("brother").unwrap().name, "host-b.example");
 }
@@ -141,14 +141,14 @@ fn registry_round_trips_through_the_file() {
     let nonce = r.create_invite(T0);
     let k = Identity::generate().public_b64();
     r.add_pending("host-b.example", &k, Some("bob"), &users(), T0).unwrap();
-    r.approve("host-b.example", "sam", T0 + 60).unwrap();
+    r.approve("host-b.example", "morgan", T0 + 60).unwrap();
     r.touch("host-b.example", T0 + 90).unwrap();
     r.save(&d).unwrap();
     let mut back = Registry::load(&d).unwrap();
     assert_eq!(back, r);
     let p = back.peer("host-b.example").unwrap();
     assert_eq!(p.status, PeerStatus::Active);
-    assert_eq!(p.approved_by.as_deref(), Some("sam"));
+    assert_eq!(p.approved_by.as_deref(), Some("morgan"));
     assert_eq!(p.last_seen, Some(T0 + 90));
     // The stored invite still accepts the original nonce, once.
     back.consume_invite(&nonce, T0 + 100).unwrap();
@@ -166,12 +166,12 @@ fn status_changes_follow_the_lifecycle() {
     r.add_pending("host-b.example", &k, Some("bob"), &users(), T0).unwrap();
     assert_eq!(r.peer("host-b.example").unwrap().status, PeerStatus::Pending);
     assert!(r.peer("host-b.example").unwrap().approved_at.is_none());
-    r.approve("host-b.example", "sam", T0 + 1).unwrap();
-    assert_eq!(r.approve("host-b.example", "sam", T0 + 2).unwrap_err().kind, Kind::Conflict, "only pending can be approved");
-    assert_eq!(r.approve("nobody.example", "sam", T0).unwrap_err().kind, Kind::NotFound);
+    r.approve("host-b.example", "morgan", T0 + 1).unwrap();
+    assert_eq!(r.approve("host-b.example", "morgan", T0 + 2).unwrap_err().kind, Kind::Conflict, "only pending can be approved");
+    assert_eq!(r.approve("nobody.example", "morgan", T0).unwrap_err().kind, Kind::NotFound);
     r.revoke("host-b.example").unwrap();
     assert_eq!(r.revoke("host-b.example").unwrap_err().kind, Kind::Conflict);
-    assert_eq!(r.approve("host-b.example", "sam", T0 + 3).unwrap_err().kind, Kind::Conflict, "revoked is final");
+    assert_eq!(r.approve("host-b.example", "morgan", T0 + 3).unwrap_err().kind, Kind::Conflict, "revoked is final");
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn a_changed_key_for_a_known_peer_is_key_mismatch_but_a_revoked_peer_can_pair_ag
     let k1 = Identity::generate().public_b64();
     let k2 = Identity::generate().public_b64();
     r.add_pending("host-b.example", &k1, Some("bob"), &users(), T0).unwrap();
-    r.approve("host-b.example", "sam", T0 + 1).unwrap();
+    r.approve("host-b.example", "morgan", T0 + 1).unwrap();
     let e = r.add_pending("host-b.example", &k2, Some("bob"), &users(), T0 + 2).unwrap_err();
     assert_eq!(e.kind, Kind::KeyMismatch);
     assert_eq!(r.peer("host-b.example").unwrap().public, k1);
@@ -203,7 +203,7 @@ fn rotation_keeps_the_old_key_in_history_with_its_window() {
     let k2 = Identity::generate();
     r.add_pending("host-b.example", &k1, Some("bob"), &users(), T0).unwrap();
     assert_eq!(r.replace_key("host-b.example", &k2.public_b64(), T0 + 5, 3600).unwrap_err().kind, Kind::Conflict, "pending peers do not rotate");
-    r.approve("host-b.example", "sam", T0 + 1).unwrap();
+    r.approve("host-b.example", "morgan", T0 + 1).unwrap();
     r.replace_key("host-b.example", &k2.public_b64(), T0 + 100, 3600).unwrap();
     let p = r.peer("host-b.example").unwrap();
     assert_eq!(p.public, k2.public_b64());

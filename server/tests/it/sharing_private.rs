@@ -6,10 +6,10 @@ fn cfg() -> Config {
     Config::parse(
         r#"
 [[users]]
-name = "sam"
+name = "morgan"
 role = "admin"
 [[users]]
-name = "NICK"
+name = "QUINN"
 [[users]]
 name = "ann"
 "#,
@@ -28,37 +28,37 @@ fn empty_list_equals_for_user() {
 
 #[test]
 fn listed_file_opens_only_that_file() {
-    let pr = p(&["nick/plans/a.md"]);
-    assert!(!pr.blocks("nick/plans/a.md"));
-    assert!(pr.blocks("nick/plans/b.md"));
-    assert!(pr.blocks("nick/other.md"));
-    assert!(pr.blocks("nick"));
+    let pr = p(&["quinn/plans/a.md"]);
+    assert!(!pr.blocks("quinn/plans/a.md"));
+    assert!(pr.blocks("quinn/plans/b.md"));
+    assert!(pr.blocks("quinn/other.md"));
+    assert!(pr.blocks("quinn"));
 }
 
 #[test]
 fn listed_folder_opens_children_not_siblings() {
-    let pr = p(&["nick/plans"]);
-    assert!(!pr.blocks("nick/plans"));
-    assert!(!pr.blocks("nick/plans/deep/x.md"));
-    assert!(pr.blocks("nick/plansx/x.md"));
-    assert!(pr.blocks("nick/secret/x.md"));
+    let pr = p(&["quinn/plans"]);
+    assert!(!pr.blocks("quinn/plans"));
+    assert!(!pr.blocks("quinn/plans/deep/x.md"));
+    assert!(pr.blocks("quinn/plansx/x.md"));
+    assert!(pr.blocks("quinn/secret/x.md"));
 }
 
 #[test]
 fn parent_chain_traversable_siblings_hidden() {
-    let pr = p(&["nick/plans/a"]);
-    assert!(!pr.hides_dir("nick"));
-    assert!(!pr.hides_dir("nick/plans"));
-    assert!(!pr.hides_dir("nick/plans/a"));
-    assert!(pr.hides_dir("nick/secret"));
-    assert!(pr.hides_dir("nick/plans/b"));
+    let pr = p(&["quinn/plans/a"]);
+    assert!(!pr.hides_dir("quinn"));
+    assert!(!pr.hides_dir("quinn/plans"));
+    assert!(!pr.hides_dir("quinn/plans/a"));
+    assert!(pr.hides_dir("quinn/secret"));
+    assert!(pr.hides_dir("quinn/plans/b"));
 }
 
 #[test]
 fn other_homes_and_own_home() {
-    let pr = p(&["nick/plans"]);
-    assert!(pr.blocks("sam/x.md"));
-    assert!(pr.hides_dir("sam"));
+    let pr = p(&["quinn/plans"]);
+    assert!(pr.blocks("morgan/x.md"));
+    assert!(pr.hides_dir("morgan"));
     assert!(!pr.blocks("ann/x.md"));
     assert!(!pr.hides_dir("ann"));
     assert!(!pr.blocks("projects/x.md"));
@@ -66,16 +66,16 @@ fn other_homes_and_own_home() {
 
 #[test]
 fn owner_name_case_insensitive() {
-    let pr = p(&["NICK/Plans"]);
-    assert!(!pr.blocks("nick/Plans/x.md"));
-    assert!(!pr.blocks("NICK/Plans/x.md"));
+    let pr = p(&["QUINN/Plans"]);
+    assert!(!pr.blocks("quinn/Plans/x.md"));
+    assert!(!pr.blocks("QUINN/Plans/x.md"));
     // only the home name is case-insensitive, the rest stays exact
-    assert!(pr.blocks("nick/plans/x.md"));
+    assert!(pr.blocks("quinn/plans/x.md"));
 }
 
 #[test]
 fn path_outside_any_home_in_list_opens_nothing_extra() {
     let pr = p(&["projects/x.md"]);
-    assert!(pr.blocks("nick/x.md"));
-    assert!(pr.blocks("sam/x.md"));
+    assert!(pr.blocks("quinn/x.md"));
+    assert!(pr.blocks("morgan/x.md"));
 }

@@ -11,7 +11,7 @@ fn old_file() -> String {
 trust_proxy = ["10.0.0.1/32"]
 
 [[users]]
-name = "sam"
+name = "morgan"
 role = "admin"
 quota_mb = 100
 [[users.grants]]
@@ -19,14 +19,14 @@ folder = ""
 access = "readwrite"
 
 [[users]]
-name = "nick"
+name = "quinn"
 [[users.grants]]
-folder = "nick"
+folder = "quinn"
 access = "read"
 
 [[tokens]]
-label = "sam-agent"
-user = "sam"
+label = "morgan-agent"
+user = "morgan"
 sha256 = "{}"
 [[tokens.grants]]
 folder = "projects"
@@ -48,14 +48,14 @@ block_hosts = ["Evil.Example", "evil.example"]
 invite_ttl_hours = 24
 
 [[users]]
-name = "sam"
+name = "morgan"
 role = "admin"
 status = "active"
 created_at = 1700000000
 created_by = "root"
-display_name = "SAM"
+display_name = "MORGAN"
 [[users.grants]]
-folder = "sam"
+folder = "morgan"
 access = "readwrite"
 delegate = true
 [[users.grants]]
@@ -63,13 +63,13 @@ folder = "shared"
 access = "read"
 
 [[users]]
-name = "nick"
+name = "quinn"
 status = "disabled"
 quota_mb = 0
 
 [[tokens]]
-label = "sam-agent"
-user = "sam"
+label = "morgan-agent"
+user = "morgan"
 sha256 = "{}"
 answer_access = true
 future_key = "ignored"
@@ -135,49 +135,49 @@ fn new_file_roundtrip_and_unknown_keys_tolerated() {
     assert!(!c.access.introductions && c.access.request_ttl_days == 7 && c.access.enabled);
     assert_eq!(c.access.block_hosts, vec!["evil.example".to_string()]);
     assert_eq!(c.user_settings.invite_ttl_hours, 24);
-    let sam = c.user("sam").unwrap();
-    assert_eq!(sam.created_at, Some(1700000000));
-    assert_eq!(sam.created_by.as_deref(), Some("root"));
-    assert_eq!(sam.display_name.as_deref(), Some("SAM"));
-    assert_eq!(sam.delegate, vec!["sam".to_string()]);
-    assert_eq!(sam.delegable_grants().len(), 1);
-    assert!(c.token_answer_access.contains("sam-agent"));
+    let morgan = c.user("morgan").unwrap();
+    assert_eq!(morgan.created_at, Some(1700000000));
+    assert_eq!(morgan.created_by.as_deref(), Some("root"));
+    assert_eq!(morgan.display_name.as_deref(), Some("MORGAN"));
+    assert_eq!(morgan.delegate, vec!["morgan".to_string()]);
+    assert_eq!(morgan.delegable_grants().len(), 1);
+    assert!(c.token_answer_access.contains("morgan-agent"));
 
     let p = temp("new");
     c.save(&p).unwrap();
     let c2 = Config::load(&p).unwrap();
     assert_eq!(c2.access, c.access);
     assert_eq!(c2.user_settings, c.user_settings);
-    let sam2 = c2.user("sam").unwrap();
-    assert_eq!(sam2.delegate, sam.delegate);
-    assert_eq!(sam2.display_name, sam.display_name);
-    assert_eq!(c2.user("nick").unwrap().status, UserStatus::Disabled);
-    assert!(c2.token_answer_access.contains("sam-agent"));
+    let sam2 = c2.user("morgan").unwrap();
+    assert_eq!(sam2.delegate, morgan.delegate);
+    assert_eq!(sam2.display_name, morgan.display_name);
+    assert_eq!(c2.user("quinn").unwrap().status, UserStatus::Disabled);
+    assert!(c2.token_answer_access.contains("morgan-agent"));
 }
 
 #[test]
 fn disabled_user_cannot_authenticate() {
     let mut c = Config::parse(&new_file()).unwrap();
     assert!(c.authenticate(TOK).is_some());
-    assert!(c.session_principal("sam").is_some());
-    assert!(c.session_principal("nick").is_none());
-    c.users.iter_mut().find(|u| u.name == "sam").unwrap().status = UserStatus::Disabled;
+    assert!(c.session_principal("morgan").is_some());
+    assert!(c.session_principal("quinn").is_none());
+    c.users.iter_mut().find(|u| u.name == "morgan").unwrap().status = UserStatus::Disabled;
     assert!(c.authenticate(TOK).is_none());
-    assert!(c.session_principal("sam").is_none());
-    c.users.iter_mut().find(|u| u.name == "sam").unwrap().status = UserStatus::Active;
+    assert!(c.session_principal("morgan").is_none());
+    c.users.iter_mut().find(|u| u.name == "morgan").unwrap().status = UserStatus::Active;
     assert!(c.authenticate(TOK).is_some());
 }
 
 #[test]
 fn quota_fields() {
     let c = Config::parse(&new_file()).unwrap();
-    assert_eq!(c.user("sam").unwrap().quota_mb, None);
-    assert_eq!(c.user("nick").unwrap().quota_mb, Some(0));
+    assert_eq!(c.user("morgan").unwrap().quota_mb, None);
+    assert_eq!(c.user("quinn").unwrap().quota_mb, Some(0));
     let p = temp("quota");
     c.save(&p).unwrap();
     let c2 = Config::load(&p).unwrap();
-    assert_eq!(c2.user("nick").unwrap().quota_mb, Some(0));
-    assert_eq!(c2.user("sam").unwrap().quota_mb, None);
+    assert_eq!(c2.user("quinn").unwrap().quota_mb, Some(0));
+    assert_eq!(c2.user("morgan").unwrap().quota_mb, None);
 }
 
 #[test]

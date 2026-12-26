@@ -15,16 +15,16 @@ use vault::{
 };
 
 static N: AtomicU32 = AtomicU32::new(0);
-const TOK: &str = "nick-status-test-token-0123456789abcdef";
+const TOK: &str = "quinn-status-test-token-0123456789abcdef";
 const TODAY: &str = "2026-12-13";
 
-/// Data dir with user `nick` (readwrite on everything) and the given extra config text.
+/// Data dir with user `quinn` (readwrite on everything) and the given extra config text.
 fn setup(extra: &str) -> (PathBuf, Store, vault::config::Token) {
     let d = std::env::temp_dir().join(format!("vault-status-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(d.join("notes")).unwrap();
     let cfg = format!(
-        "[[users]]\nname = \"nick\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[tokens]]\nlabel = \"n\"\nuser = \"nick\"\nsha256 = \"{}\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n{extra}",
+        "[[users]]\nname = \"quinn\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[tokens]]\nlabel = \"n\"\nuser = \"quinn\"\nsha256 = \"{}\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n{extra}",
         hash_token(TOK)
     );
     fs::write(d.join("vault.toml"), cfg).unwrap();
@@ -44,48 +44,48 @@ fn reason(e: &vault::error::VaultError) -> String {
 #[test]
 fn configured_schema_fills_stamps_and_defaults() {
     let (d, s, t) = setup(MAILRULES);
-    s.write(&t, "mail/to-sam/a.md", "hello\n", false, None).unwrap();
-    let text = stored(&d, "mail/to-sam/a.md");
-    assert!(text.starts_with("---\nfrom: nick\ndate: "), "{text}");
+    s.write(&t, "mail/to-morgan/a.md", "hello\n", false, None).unwrap();
+    let text = stored(&d, "mail/to-morgan/a.md");
+    assert!(text.starts_with("---\nfrom: quinn\ndate: "), "{text}");
     assert!(text.contains("\ntype: fyi\nurgent: false\n---\nhello\n"), "{text}");
     // Existing frontmatter keeps its lines; only the missing ones are added.
-    s.write(&t, "mail/to-sam/b.md", "---\ntitle: T\ntype: todo\nurgent: true\ndate: 2026-01-02\n---\nbody\n", false, None).unwrap();
-    let text = stored(&d, "mail/to-sam/b.md");
-    assert_eq!(text, "---\ntitle: T\ntype: todo\nurgent: true\ndate: 2026-01-02\nfrom: nick\n---\nbody\n");
+    s.write(&t, "mail/to-morgan/b.md", "---\ntitle: T\ntype: todo\nurgent: true\ndate: 2026-01-02\n---\nbody\n", false, None).unwrap();
+    let text = stored(&d, "mail/to-morgan/b.md");
+    assert_eq!(text, "---\ntitle: T\ntype: todo\nurgent: true\ndate: 2026-01-02\nfrom: quinn\n---\nbody\n");
     // A write that is already complete is stored byte for byte.
-    let full = "---\nfrom: nick\ndate: 2026-01-02\ntype: question\nurgent: false\n---\nq\n";
-    s.write(&t, "mail/to-sam/c.md", full, false, None).unwrap();
-    assert_eq!(stored(&d, "mail/to-sam/c.md"), full);
+    let full = "---\nfrom: quinn\ndate: 2026-01-02\ntype: question\nurgent: false\n---\nq\n";
+    s.write(&t, "mail/to-morgan/c.md", full, false, None).unwrap();
+    assert_eq!(stored(&d, "mail/to-morgan/c.md"), full);
 }
 
 #[test]
 fn spoofed_from_and_bad_values_are_invalid_with_a_reason() {
     let (d, s, t) = setup(MAILRULES);
-    let e = s.write(&t, "mail/to-sam/x.md", "---\nfrom: sam\n---\nhi\n", false, None).unwrap_err();
+    let e = s.write(&t, "mail/to-morgan/x.md", "---\nfrom: morgan\n---\nhi\n", false, None).unwrap_err();
     assert_eq!(e.kind, Kind::BadRequest);
-    assert!(reason(&e).contains("'sam'") && reason(&e).contains("'nick'"), "{e:?}");
-    let e = s.write(&t, "mail/to-sam/x.md", "---\ntype: gossip\n---\nhi\n", false, None).unwrap_err();
+    assert!(reason(&e).contains("'morgan'") && reason(&e).contains("'quinn'"), "{e:?}");
+    let e = s.write(&t, "mail/to-morgan/x.md", "---\ntype: gossip\n---\nhi\n", false, None).unwrap_err();
     assert!(reason(&e).contains("valid options: status, question, todo, fyi"), "{e:?}");
-    let e = s.write(&t, "mail/to-sam/x.md", "---\nurgent: yes\n---\nhi\n", false, None).unwrap_err();
+    let e = s.write(&t, "mail/to-morgan/x.md", "---\nurgent: yes\n---\nhi\n", false, None).unwrap_err();
     assert!(reason(&e).contains("valid options: true, false"), "{e:?}");
-    let e = s.write(&t, "mail/to-sam/x.md", "---\ndate: tomorrow\n---\nhi\n", false, None).unwrap_err();
+    let e = s.write(&t, "mail/to-morgan/x.md", "---\ndate: tomorrow\n---\nhi\n", false, None).unwrap_err();
     assert!(reason(&e).contains("ISO date"), "{e:?}");
-    let e = s.write(&t, "mail/to-sam/x.md", "---\ntype: fyi\nno closing line\n", false, None).unwrap_err();
+    let e = s.write(&t, "mail/to-morgan/x.md", "---\ntype: fyi\nno closing line\n", false, None).unwrap_err();
     assert!(reason(&e).contains("never closed"), "{e:?}");
-    assert!(!d.join("notes/mail/to-sam/x.md").exists(), "a refused write stores nothing");
+    assert!(!d.join("notes/mail/to-morgan/x.md").exists(), "a refused write stores nothing");
 }
 
 #[test]
 fn edit_and_append_are_checked_too() {
     let (d, s, t) = setup(MAILRULES);
-    s.write(&t, "mail/to-sam/e.md", "---\ntype: todo\n---\nbody\n", false, None).unwrap();
-    let ck = s.read(&t, "mail/to-sam/e.md").unwrap().checksum;
-    let e = s.edit(&t, "mail/to-sam/e.md", "type: todo", "type: nonsense", Some(&ck)).unwrap_err();
+    s.write(&t, "mail/to-morgan/e.md", "---\ntype: todo\n---\nbody\n", false, None).unwrap();
+    let ck = s.read(&t, "mail/to-morgan/e.md").unwrap().checksum;
+    let e = s.edit(&t, "mail/to-morgan/e.md", "type: todo", "type: nonsense", Some(&ck)).unwrap_err();
     assert!(reason(&e).contains("valid options"), "{e:?}");
-    assert!(stored(&d, "mail/to-sam/e.md").contains("type: todo"));
-    s.edit(&t, "mail/to-sam/e.md", "type: todo", "type: question", Some(&ck)).unwrap();
-    s.write(&t, "mail/to-sam/e.md", "more\n", true, None).unwrap();
-    assert!(stored(&d, "mail/to-sam/e.md").ends_with("body\nmore\n"));
+    assert!(stored(&d, "mail/to-morgan/e.md").contains("type: todo"));
+    s.edit(&t, "mail/to-morgan/e.md", "type: todo", "type: question", Some(&ck)).unwrap();
+    s.write(&t, "mail/to-morgan/e.md", "more\n", true, None).unwrap();
+    assert!(stored(&d, "mail/to-morgan/e.md").ends_with("body\nmore\n"));
 }
 
 #[test]
@@ -97,7 +97,7 @@ fn notes_outside_the_configured_folders_are_untouched() {
     s.write(&t, "mailish/y.md", "plain\n", false, None).unwrap();
     assert_eq!(stored(&d, "mailish/y.md"), "plain\n");
     // Inside the folder, a non-markdown path is not a note and is left alone.
-    assert_eq!(check_with(&[], "mail/to-sam/data.txt", "plain\n", "nick", TODAY).unwrap(), None);
+    assert_eq!(check_with(&[], "mail/to-morgan/data.txt", "plain\n", "quinn", TODAY).unwrap(), None);
 }
 
 /// The rules the old built-in default applied (no built-in default exists any more).
@@ -154,8 +154,8 @@ default = "false"
 fn a_wildly_different_schema_replaces_the_mail_rules() {
     let (d, s, t) = setup(WILD);
     // The built-in mail rules are gone: the config has its own entries.
-    s.write(&t, "mail/to-sam/z.md", "---\nfrom: someone else\ntype: gossip\n---\nok\n", false, None).unwrap();
-    assert!(stored(&d, "mail/to-sam/z.md").starts_with("---\nfrom: someone else"));
+    s.write(&t, "mail/to-morgan/z.md", "---\nfrom: someone else\ntype: gossip\n---\nok\n", false, None).unwrap();
+    assert!(stored(&d, "mail/to-morgan/z.md").starts_with("---\nfrom: someone else"));
     // New rules apply to `tickets/`.
     let e = s.write(&t, "tickets/1.md", "---\ncustomer: acme\n---\nx\n", false, None).unwrap_err();
     assert!(reason(&e).contains("'severity' is required"), "{e:?}");
@@ -165,22 +165,22 @@ fn a_wildly_different_schema_replaces_the_mail_rules() {
     assert!(reason(&e).contains("'reporter'"), "{e:?}");
     s.write(&t, "tickets/1.md", "---\nseverity: sev1\ncustomer: acme\n---\nx\n", false, None).unwrap();
     let text = stored(&d, "tickets/1.md");
-    assert!(text.contains("reporter: nick\n") && text.contains("escalated: false\n") && text.contains("opened: 20"), "{text}");
+    assert!(text.contains("reporter: quinn\n") && text.contains("escalated: false\n") && text.contains("opened: 20"), "{text}");
     assert!(!text.contains("type:"), "{text}");
     // Pure check with a fixed date.
     let cfg = Config::load(&d.join("vault.toml")).unwrap();
-    let out = check_with(&cfg.note_schema, "tickets/2.md", "---\nseverity: low\ncustomer: c\n---\n", "nick", TODAY).unwrap().unwrap();
-    assert_eq!(out, "---\nseverity: low\ncustomer: c\nreporter: nick\nopened: 2026-12-13\nescalated: false\n---\n");
+    let out = check_with(&cfg.note_schema, "tickets/2.md", "---\nseverity: low\ncustomer: c\n---\n", "quinn", TODAY).unwrap().unwrap();
+    assert_eq!(out, "---\nseverity: low\ncustomer: c\nreporter: quinn\nopened: 2026-12-13\nescalated: false\n---\n");
 }
 
 #[test]
 fn enforce_false_turns_the_checks_off() {
     let (d, s, t) = setup("[[note_schema]]\nfolder = \"mail\"\nenforce = false\n");
     let odd = "---\nfrom: forged\ntype: gossip\n---\nx\n";
-    s.write(&t, "mail/to-sam/f.md", odd, false, None).unwrap();
-    assert_eq!(stored(&d, "mail/to-sam/f.md"), odd);
-    s.write(&t, "mail/to-sam/g.md", "bare\n", false, None).unwrap();
-    assert_eq!(stored(&d, "mail/to-sam/g.md"), "bare\n");
+    s.write(&t, "mail/to-morgan/f.md", odd, false, None).unwrap();
+    assert_eq!(stored(&d, "mail/to-morgan/f.md"), odd);
+    s.write(&t, "mail/to-morgan/g.md", "bare\n", false, None).unwrap();
+    assert_eq!(stored(&d, "mail/to-morgan/g.md"), "bare\n");
 }
 
 #[test]
@@ -189,13 +189,13 @@ fn a_more_specific_entry_overrides_and_config_changes_apply_without_restart() {
     s.write(&t, "mail/open/a.md", "bare\n", false, None).unwrap();
     assert_eq!(stored(&d, "mail/open/a.md"), "bare\n");
     s.write(&t, "mail/b.md", "bare\n", false, None).unwrap();
-    assert_eq!(stored(&d, "mail/b.md"), "---\nfrom: nick\n---\nbare\n");
+    assert_eq!(stored(&d, "mail/b.md"), "---\nfrom: quinn\n---\nbare\n");
     // Edit the config file: the next write follows the new rules, same Store.
     let path = d.join("vault.toml");
     let text = fs::read_to_string(&path).unwrap().replace("stamp_author = \"from\"", "stamp_author = \"author\"");
     fs::write(&path, text).unwrap();
     s.write(&t, "mail/c.md", "bare\n", false, None).unwrap();
-    assert_eq!(stored(&d, "mail/c.md"), "---\nauthor: nick\n---\nbare\n");
+    assert_eq!(stored(&d, "mail/c.md"), "---\nauthor: quinn\n---\nbare\n");
 }
 
 #[test]

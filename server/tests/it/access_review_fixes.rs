@@ -35,7 +35,7 @@ use tower::ServiceExt;
 
 static N: AtomicU32 = AtomicU32::new(0);
 const DAY: u64 = 86_400;
-const ADMIN: &str = "sam-admin-token-full-scope";
+const ADMIN: &str = "morgan-admin-token-full-scope";
 const PLAIN: &str = "zed-plain-token-0123456789";
 const NARROW: &str = "zed-narrow-token-0123456789";
 const AGENT: &str = "zed-agent-token-0123456789";
@@ -79,7 +79,7 @@ fn outgoing(id: &str, user: &str, host: &str, status: RequestStatus, now: u64) -
     OutRequest {
         id: id.into(),
         user: user.into(),
-        to: "nick".into(),
+        to: "quinn".into(),
         to_server: host.into(),
         level: Access::Read,
         paths: vec!["x".into()],
@@ -105,7 +105,7 @@ fn write_aliases(d: &Path, rows: &[(&str, &str, &str)]) {
 
 fn peer_registry(d: &Path, hosts: &[&str], introduced: bool, now: u64) {
     let mut reg = Registry::load(d).unwrap();
-    let users: Vec<String> = vec!["alice".into(), "sam".into(), "zed".into()];
+    let users: Vec<String> = vec!["alice".into(), "morgan".into(), "zed".into()];
     for h in hosts {
         let public = Identity::generate().public_b64();
         if introduced {
@@ -127,7 +127,7 @@ fn admin_cfg() -> String {
 host = "s2.example"
 
 [[users]]
-name = "sam"
+name = "morgan"
 role = "admin"
 grants = [{{ folder = "", access = "readwrite" }}]
 
@@ -139,8 +139,8 @@ access = "readwrite"
 delegate = true
 
 [[tokens]]
-label = "sam-admin"
-user = "sam"
+label = "morgan-admin"
+user = "morgan"
 sha256 = "{a}"
 grants = [{{ folder = "", access = "readwrite" }}]
 "#,
@@ -165,7 +165,7 @@ async fn m1_deleting_a_user_revokes_what_they_delegated_and_a_new_same_name_user
     // request addressed to her, an outgoing request, a mount alias and a block list.
     let mut table = PeerGrants::default();
     let gid = table.add_delegated("kid@s1.example", "alice", Access::Read, "alice", Some("ar_01JGRANTED01"), now, None).unwrap().id.clone();
-    let admin_gid = table.add("kid@s1.example", "shared", Access::Read, "sam", now, None).unwrap().id.clone();
+    let admin_gid = table.add("kid@s1.example", "shared", Access::Read, "morgan", now, None).unwrap().id.clone();
     table.save(&d).unwrap();
     let store = AccessStore::open(&d).unwrap();
     store
@@ -174,19 +174,21 @@ async fn m1_deleting_a_user_revokes_what_they_delegated_and_a_new_same_name_user
             g.answer = Some(access::model::Answer { decision: "grant".into(), grants: vec![GrantRef { grant_id: gid.clone(), folder: "alice".into(), access: Access::Read, expires_at: None }], message: String::new() });
             b.requests.push(g);
             b.requests.push(incoming("ar_01JPENDING01", "alice", "kid2@s1.example", "s1.example", &["alice/x"], RequestStatus::Pending, now));
-            b.requests.push(incoming("ar_01JOTHERUSER1", "sam", "kid3@s1.example", "s1.example", &["x"], RequestStatus::Pending, now));
+            b.requests.push(incoming("ar_01JOTHERUSER1", "morgan", "kid3@s1.example", "s1.example", &["x"], RequestStatus::Pending, now));
             Ok(())
         })
         .unwrap();
     store
         .update_outgoing(|b| {
             b.requests.push(outgoing("ar_01JOUT000001", "alice", "s1.example", RequestStatus::Pending, now));
-            b.requests.push(outgoing("ar_01JOUT000002", "sam", "s1.example", RequestStatus::Pending, now));
+            b.requests.push(outgoing("ar_01JOUT000002", "morgan", "s1.example", RequestStatus::Pending, now));
             Ok(())
         })
         .unwrap();
-    write_aliases(&d, &[("alice", "s1.example", "mount-a"), ("sam", "s1.example", "mount-s")]);
-    fs::write(d.join("access/policy.toml"), "[alice]\nblock_users = [\"kid@s1.example\"]\n[sam]\nblock_users = [\"x@y.example\"]\n").unwrap();
+    write_aliases(&d, &[("alice", "s1.example", "mount-a"), ("morgan", "s1.example", "mount-s")]);
+    fs::create_dir_all(d.join("access/policy")).unwrap();
+    fs::write(d.join("access/policy/alice.toml"), "block_users = [\"kid@s1.example\"]\n").unwrap();
+    fs::write(d.join("access/policy/morgan.toml"), "block_users = [\"x@y.example\"]\n").unwrap();
 
     let app = vault::http::app(&d).unwrap();
     assert_eq!(adm(&app, "PATCH", "/v1/admin/users/alice", json!({ "status": "disabled" })).await.0, 200);
@@ -198,13 +200,14 @@ async fn m1_deleting_a_user_revokes_what_they_delegated_and_a_new_same_name_user
     assert!(t.grants.iter().find(|g| g.id == admin_gid).unwrap().revoked_at.is_none(), "an admin grant stays");
     let inc = store.load_incoming().unwrap();
     assert!(inc.requests.iter().all(|r| r.to != "alice"), "requests to alice are gone");
-    assert_eq!(inc.requests.len(), 1, "sam's request stays");
+    assert_eq!(inc.requests.len(), 1, "morgan's request stays");
     let out = store.load_outgoing().unwrap();
-    assert_eq!(out.requests.iter().map(|r| r.user.as_str()).collect::<Vec<_>>(), vec!["sam"]);
+    assert_eq!(out.requests.iter().map(|r| r.user.as_str()).collect::<Vec<_>>(), vec!["morgan"]);
     let al = UserAliases::load(&d).unwrap();
-    assert_eq!(al.entries.iter().map(|e| e.user.as_str()).collect::<Vec<_>>(), vec!["sam"]);
-    let policy = fs::read_to_string(d.join("access/policy.toml")).unwrap();
-    assert!(!policy.contains("alice") && policy.contains("sam"), "{policy}");
+    assert_eq!(al.entries.iter().map(|e| e.user.as_str()).collect::<Vec<_>>(), vec!["morgan"]);
+    assert!(!d.join("access/policy/alice.toml").exists(), "alice's policy is removed with her");
+    let policy = fs::read_to_string(d.join("access/policy/morgan.toml")).unwrap();
+    assert!(policy.contains("x@y.example"), "{policy}");
     // The remote server is told: a revoked and an expired push are queued.
     let jobs = answer::queued_pushes(&d).unwrap();
     let mut st: Vec<(String, String)> = jobs.iter().map(|j| (j.request_id.clone(), j.status.clone())).collect();
@@ -385,7 +388,7 @@ fn m4_stale_introduced_peers_are_pruned_but_not_the_ones_in_use() {
     let store = AccessStore::open(&d).unwrap();
     store.update_outgoing(|b| Ok(b.requests.push(outgoing("ar_01JOUT000001", "alice", "old-pending.example", RequestStatus::Pending, t0)))).unwrap();
     let mut grants = PeerGrants::default();
-    grants.add("kid@old-grant.example", "x", Access::Read, "sam", t0, None).unwrap();
+    grants.add("kid@old-grant.example", "x", Access::Read, "morgan", t0, None).unwrap();
     grants.save(&d).unwrap();
     write_aliases(&d, &[("alice", "old-free.example", "m-old"), ("alice", "fresh.example", "m-fresh")]);
     let now = t0 + 40 * DAY;
@@ -482,13 +485,13 @@ async fn m6_stalled_hosts_do_not_hold_up_the_round() {
 #[test]
 fn m7_a_new_invite_revokes_the_older_open_ones() {
     let mut cfg = Config::default();
-    let mut nu = vault::users_admin::NewUser::new("nick");
+    let mut nu = vault::users_admin::NewUser::new("quinn");
     nu.home_folder = false;
     vault::users_admin::create_user(&mut cfg, &nu, &vault::users_admin::CreateCtx { actor: None, now: 1_800_000_000, reserved_names: vec![], confirm_root: false }).unwrap();
     let mut store = InviteStore::default();
     let now = 1_800_000_000;
-    let first = invites::create(&mut store, &cfg, "nick", InviteKind::SetPassword, Some("sam"), None, now).unwrap();
-    let second = invites::create(&mut store, &cfg, "nick", InviteKind::SetPassword, Some("sam"), None, now + 5).unwrap();
+    let first = invites::create(&mut store, &cfg, "quinn", InviteKind::SetPassword, Some("morgan"), None, now).unwrap();
+    let second = invites::create(&mut store, &cfg, "quinn", InviteKind::SetPassword, Some("morgan"), None, now + 5).unwrap();
     let state = |id: &str| store.invites.iter().find(|i| i.id == id).unwrap().state(now + 6);
     assert_eq!(state(&first.id), InviteState::Revoked);
     assert_eq!(state(&second.id), InviteState::Open);
@@ -534,13 +537,13 @@ fn view_fixture(name: &str) -> (PathBuf, Router) {
     fs::write(
         &p,
         format!(
-            "{t}\n[[users]]\nname = \"sam\"\npassword_hash = \"{h}\"\n[[users.grants]]\nfolder = \"projects\"\naccess = \"readwrite\"\ndelegate = true\n\n[peer]\nhost = \"vault.test\"\n"
+            "{t}\n[[users]]\nname = \"morgan\"\npassword_hash = \"{h}\"\n[[users.grants]]\nfolder = \"projects\"\naccess = \"readwrite\"\ndelegate = true\n\n[peer]\nhost = \"vault.test\"\n"
         ),
     )
     .unwrap();
     let now = util::now_secs();
     peer_registry(&dir, &["s1.example"], true, now);
-    let mut r = incoming("ar_01JVERIFY001", "sam", "kid@s1.example", "s1.example", &["projects/x"], RequestStatus::Pending, now);
+    let mut r = incoming("ar_01JVERIFY001", "morgan", "kid@s1.example", "s1.example", &["projects/x"], RequestStatus::Pending, now);
     r.intro = true;
     AccessStore::open(&dir).unwrap().update_incoming(|b| b.insert(r, &AccessConfig::default(), now)).unwrap();
     let app = vault::http::app(&dir).unwrap();
@@ -559,20 +562,20 @@ fn hs(session: &str, ip: &str) -> Vec<(&'static str, String)> {
 #[tokio::test]
 async fn target_can_verify_the_key_of_an_introduced_requester() {
     let (dir, app) = view_fixture("confirm_in");
-    let sam = login(&app, "sam", PW, "10.80.0.1").await;
-    let page = send(&app, "GET", "/access/ar_01JVERIFY001", &hs(&sam, "10.80.0.1"), "").await;
+    let morgan = login(&app, "morgan", PW, "10.80.0.1").await;
+    let page = send(&app, "GET", "/access/ar_01JVERIFY001", &hs(&morgan, "10.80.0.1"), "").await;
     assert!(page.body.contains("/access/ar_01JVERIFY001/confirm-key"), "unverified: the page offers the step");
     assert!(page.body.contains("not confirmed by you"));
-    let list = send(&app, "GET", "/access", &hs(&sam, "10.80.0.1"), "").await;
+    let list = send(&app, "GET", "/access", &hs(&morgan, "10.80.0.1"), "").await;
     assert!(list.body.contains("key not verified"), "{}", list.body);
     let fp = Registry::load(&dir).unwrap().peer("s1.example").unwrap().fingerprint.clone();
 
     // wrong fingerprint: refused, nothing changes
-    let r = send(&app, "POST", "/access/ar_01JVERIFY001/confirm-key", &hs(&sam, "10.80.0.1"), &format!("csrf={CSRF}&fingerprint=0000")).await;
+    let r = send(&app, "POST", "/access/ar_01JVERIFY001/confirm-key", &hs(&morgan, "10.80.0.1"), &format!("csrf={CSRF}&fingerprint=0000")).await;
     assert!(r.status.as_u16() == 403, "{} {}", r.status, r.body);
     assert!(!Registry::load(&dir).unwrap().peer("s1.example").unwrap().key_confirmed_by_user);
     // no CSRF token: refused
-    let r = send(&app, "POST", "/access/ar_01JVERIFY001/confirm-key", &hs(&sam, "10.80.0.1"), &format!("fingerprint={fp}")).await;
+    let r = send(&app, "POST", "/access/ar_01JVERIFY001/confirm-key", &hs(&morgan, "10.80.0.1"), &format!("fingerprint={fp}")).await;
     assert_eq!(r.status.as_u16(), 403);
     assert!(!Registry::load(&dir).unwrap().peer("s1.example").unwrap().key_confirmed_by_user);
     // another user cannot confirm it (404, same as no such request)
@@ -583,13 +586,13 @@ async fn target_can_verify_the_key_of_an_introduced_requester() {
 
     // right fingerprint (grouped, upper case): verified
     let grouped = vault::peer::identity::group4(&fp).to_uppercase().replace(' ', "+");
-    let r = send(&app, "POST", "/access/ar_01JVERIFY001/confirm-key", &hs(&sam, "10.80.0.1"), &format!("csrf={CSRF}&fingerprint={grouped}")).await;
+    let r = send(&app, "POST", "/access/ar_01JVERIFY001/confirm-key", &hs(&morgan, "10.80.0.1"), &format!("csrf={CSRF}&fingerprint={grouped}")).await;
     assert_eq!(r.status.as_u16(), 303, "{}", r.body);
     assert!(Registry::load(&dir).unwrap().peer("s1.example").unwrap().key_confirmed_by_user);
-    let page = send(&app, "GET", "/access/ar_01JVERIFY001", &hs(&sam, "10.80.0.1"), "").await;
+    let page = send(&app, "GET", "/access/ar_01JVERIFY001", &hs(&morgan, "10.80.0.1"), "").await;
     assert!(!page.body.contains("/confirm-key"), "the step is gone once verified");
     assert!(page.body.contains("you confirmed its key"), "{}", page.body);
-    let list = send(&app, "GET", "/access", &hs(&sam, "10.80.0.1"), "").await;
+    let list = send(&app, "GET", "/access", &hs(&morgan, "10.80.0.1"), "").await;
     assert!(list.body.contains("key verified"), "{}", list.body);
     // the peer is still only `introduced`: verifying a key grants nothing
     assert_eq!(Registry::load(&dir).unwrap().peer("s1.example").unwrap().status, PeerStatus::Introduced);

@@ -549,7 +549,7 @@ async fn admin_creates_a_user_who_redeems_the_invite_logs_in_and_answers_a_reque
             ("host", w.s2.host.clone()),
         ]
     };
-    let r = send(&w.s2.app, "POST", "/v1/admin/users", &hdr(T_ROOT2), &json!({ "name": "nick", "display_name": "NICK" }).to_string()).await;
+    let r = send(&w.s2.app, "POST", "/v1/admin/users", &hdr(T_ROOT2), &json!({ "name": "quinn", "display_name": "QUINN" }).to_string()).await;
     assert_eq!(r.status.as_u16(), 201, "{}", r.body);
     let v: Value = serde_json::from_str(&r.body).unwrap();
     let token = v["link"].as_str().unwrap().split("/invite/").nth(1).unwrap().to_string();
@@ -560,31 +560,31 @@ async fn admin_creates_a_user_who_redeems_the_invite_logs_in_and_answers_a_reque
     let body = format!("csrf={CSRF}&password=nicks-own-password&password_confirm=nicks-own-password");
     let ok = send(&w.s2.app, "POST", &format!("/invite/{token}"), &form_headers(vec![("x-forwarded-for", "10.91.0.2".into()), ("host", w.s2.host.clone())]), &body).await;
     assert_eq!(ok.status.as_u16(), 200, "{}", ok.body);
-    let session = login(&w.s2.app, "nick", "nicks-own-password", "10.91.0.3").await;
+    let session = login(&w.s2.app, "quinn", "nicks-own-password", "10.91.0.3").await;
     assert!(session.starts_with("vault_session="));
     let again = send(&w.s2.app, "POST", &format!("/invite/{token}"), &form_headers(vec![("x-forwarded-for", "10.91.0.4".into()), ("host", w.s2.host.clone())]), &body).await;
     assert_eq!(again.status.as_u16(), 410, "single use");
 
-    // The new user's default home folder is delegable: alice asks nick@S2 for it and nick grants.
-    fs::create_dir_all(w.s2.dir.join("notes/nick")).unwrap();
-    fs::write(w.s2.dir.join("notes/nick/hello.md"), "# Hello\nnick needle\n").unwrap();
-    let sent = outbound::send_request(&ctx(&w), send_args("alice", &format!("nick@{}", w.s2.host), &["nick"], Access::Read, "hi nick"), now()).await.unwrap();
-    let nick = Web { srv: &w.s2, session, ip: "10.91.0.5".into() };
-    let r = nick.post(&format!("/access/{}/answer", sent.id), "decision=grant&folder=nick&level=read&duration=3").await;
+    // The new user's default home folder is delegable: alice asks quinn@S2 for it and quinn grants.
+    fs::create_dir_all(w.s2.dir.join("notes/quinn")).unwrap();
+    fs::write(w.s2.dir.join("notes/quinn/hello.md"), "# Hello\nquinn needle\n").unwrap();
+    let sent = outbound::send_request(&ctx(&w), send_args("alice", &format!("quinn@{}", w.s2.host), &["quinn"], Access::Read, "hi quinn"), now()).await.unwrap();
+    let quinn = Web { srv: &w.s2, session, ip: "10.91.0.5".into() };
+    let r = quinn.post(&format!("/access/{}/answer", sent.id), "decision=grant&folder=quinn&level=read&duration=3").await;
     assert_eq!(r.status.as_u16(), 303, "{}", r.body);
     push(&w).await;
-    let (s, v) = read(&w, T_ALICE, "@nick/nick/hello.md").await;
+    let (s, v) = read(&w, T_ALICE, "@quinn/quinn/hello.md").await;
     assert_eq!(s, 200, "{v}");
 
     // And write into that private home, from a server nobody paired.
-    let rw = send_args("alice", &format!("nick@{}", w.s2.host), &["nick"], Access::ReadWrite, "let me add notes");
+    let rw = send_args("alice", &format!("quinn@{}", w.s2.host), &["quinn"], Access::ReadWrite, "let me add notes");
     let sent = outbound::send_request(&ctx(&w), rw, now()).await.unwrap();
-    let r = nick.post(&format!("/access/{}/answer", sent.id), "decision=grant&folder=nick&level=readwrite&duration=3").await;
+    let r = quinn.post(&format!("/access/{}/answer", sent.id), "decision=grant&folder=quinn&level=readwrite&duration=3").await;
     assert_eq!(r.status.as_u16(), 303, "{}", r.body);
     push(&w).await;
-    let (s, v) = api(&w.s1.app, T_ALICE, "write", json!({ "path": "@nick/nick/from-alice.md", "content": "hi" })).await;
+    let (s, v) = api(&w.s1.app, T_ALICE, "write", json!({ "path": "@quinn/quinn/from-alice.md", "content": "hi" })).await;
     assert_eq!(s, 200, "{v}");
-    assert!(w.s2.dir.join("notes/nick/from-alice.md").is_file());
+    assert!(w.s2.dir.join("notes/quinn/from-alice.md").is_file());
 }
 
 // ======================================================================================================================

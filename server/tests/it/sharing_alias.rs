@@ -37,8 +37,8 @@ async fn srv(label: &str) -> Srv {
     fs::write(
         dir.join("vault.toml"),
         format!(
-            "[peer]\nallow_http_loopback = true\n\n[[users]]\nname = \"root\"\nrole = \"admin\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[users]]\nname = \"SAM\"\n\n\
-             [[tokens]]\nlabel = \"root\"\nuser = \"root\"\nsha256 = \"{}\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[tokens]]\nlabel = \"sam\"\nuser = \"SAM\"\nsha256 = \"{}\"\n",
+            "[peer]\nallow_http_loopback = true\n\n[[users]]\nname = \"root\"\nrole = \"admin\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[users]]\nname = \"MORGAN\"\n\n\
+             [[tokens]]\nlabel = \"root\"\nuser = \"root\"\nsha256 = \"{}\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[tokens]]\nlabel = \"morgan\"\nuser = \"MORGAN\"\nsha256 = \"{}\"\n",
             hash_token(ADMIN),
             hash_token(USER)
         ),
@@ -96,12 +96,12 @@ fn alias_of(s: &Srv, peer: &str) -> String {
 async fn accept_refuses_an_alias_equal_to_a_local_user_in_any_case() {
     let a = srv("a").await;
     let b = srv("b").await;
-    for alias in ["sam", "SAM", "SAM"] {
+    for alias in ["morgan", "MORGAN", "MORGAN"] {
         let (invite, fp_a) = a.invite().await;
         let (s, v) = b.admin("POST", "/v1/admin/peers/accept", json!({"invite": invite, "fingerprint": fp_a, "alias": alias})).await;
         // lowercase: refused as a user name (409); uppercase: refused by the format rule (400).
-        assert_eq!(s, if alias == "sam" { 409 } else { 400 }, "{alias}: {v}");
-        if alias == "sam" {
+        assert_eq!(s, if alias == "morgan" { 409 } else { 400 }, "{alias}: {v}");
+        if alias == "morgan" {
             assert!(v.to_string().contains("local user"), "{v}");
         }
         assert!(b.registry().peers.is_empty());
@@ -121,7 +121,7 @@ async fn approve_and_alias_route_refuse_a_user_name_alias() {
     let (s, v) = b.admin("POST", "/v1/admin/peers/accept", json!({"invite": invite, "fingerprint": fp_a, "alias": "friend"})).await;
     assert_eq!(s, 200, "{v}");
     // alias route on b (pending peer a)
-    for alias in ["sam", "SAM"] {
+    for alias in ["morgan", "MORGAN"] {
         let (s, v) = b.admin("POST", &format!("/v1/admin/peers/{}/alias", a.host), json!({"alias": alias})).await;
         assert!(s == 409 || s == 400, "{alias}: {s} {v}");
         assert_eq!(alias_of(&b, &a.host), "friend");
@@ -130,7 +130,7 @@ async fn approve_and_alias_route_refuse_a_user_name_alias() {
     assert_eq!(s, 200, "{v}");
     assert_eq!(alias_of(&b, &a.host), "pal");
     // approve on a (pending peer b) with a colliding alias is refused and leaves the peer pending
-    let (s, v) = a.admin("POST", &format!("/v1/admin/peers/{}/approve", b.host), json!({"fingerprint": b.my_fingerprint(), "alias": "sam"})).await;
+    let (s, v) = a.admin("POST", &format!("/v1/admin/peers/{}/approve", b.host), json!({"fingerprint": b.my_fingerprint(), "alias": "morgan"})).await;
     assert_eq!(s, 409, "{v}");
     assert_eq!(a.registry().peer(&b.host).unwrap().status.as_str(), "pending");
     let (s, v) = a.admin("POST", &format!("/v1/admin/peers/{}/approve", b.host), json!({"fingerprint": b.my_fingerprint(), "alias": "bob"})).await;

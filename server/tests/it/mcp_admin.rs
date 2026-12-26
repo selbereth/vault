@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use vault::config::hash_token;
 use tower::ServiceExt;
 
-const ADMIN: &str = "sam-admin-token-full-scope";
+const ADMIN: &str = "morgan-admin-token-full-scope";
 const ALICE_ROOT: &str = "alice-user-role-root-token";
 const EVE_NARROW: &str = "eve-admin-narrow-token";
 const PW: &str = "correct-horse-battery";
@@ -46,7 +46,7 @@ grants = [{{ folder = "projects", access = "read" }}]
     };
     let cfg = format!(
         r#"[[users]]
-name = "sam"
+name = "morgan"
 role = "admin"
 password_hash = "{h}"
 grants = {root}
@@ -57,8 +57,8 @@ password_hash = "{h}"
 grants = {root}
 
 [[tokens]]
-label = "sam-admin"
-user = "sam"
+label = "morgan-admin"
+user = "morgan"
 sha256 = "{a}"
 grants = {root}
 
@@ -204,7 +204,7 @@ async fn invite_link_and_token_are_shown_once() {
     assert_eq!(again["secret_already_shown"], true);
     assert_eq!(again["idempotent_replay"], true);
     // Same key, other arguments: conflict.
-    let (err, c) = tool(&app, ADMIN, "admin_new_invite", json!({"name":"sam","idempotency_key":key})).await;
+    let (err, c) = tool(&app, ADMIN, "admin_new_invite", json!({"name":"morgan","idempotency_key":key})).await;
     assert!(err);
     assert_eq!(code(&c), "conflict");
 
@@ -230,7 +230,7 @@ async fn invite_link_and_token_are_shown_once() {
     let log = fs::read_to_string(dir.join("audit.log")).unwrap();
     assert!(!log.contains(&secret) && !log.contains(&tok));
     assert!(log.contains("invite.new") && log.contains("token.new") && log.contains("user.create"));
-    assert!(log.contains("token:sam-admin"));
+    assert!(log.contains("token:morgan-admin"));
 
     // Revoke both.
     let id = v["id"].as_str().unwrap();
@@ -245,9 +245,9 @@ async fn invite_link_and_token_are_shown_once() {
 async fn last_admin_is_protected() {
     let (dir, app) = fixture("last", false);
     for (name, args) in [
-        ("admin_disable_user", json!({"name":"sam"})),
-        ("admin_update_user", json!({"name":"sam","role":"user"})),
-        ("admin_update_user", json!({"name":"sam","status":"disabled"})),
+        ("admin_disable_user", json!({"name":"morgan"})),
+        ("admin_update_user", json!({"name":"morgan","role":"user"})),
+        ("admin_update_user", json!({"name":"morgan","status":"disabled"})),
     ] {
         let (err, v) = tool(&app, ADMIN, name, args).await;
         assert!(err, "{name} should be refused");
@@ -322,7 +322,7 @@ fn every_admin_tool_is_defined_documented_and_marks_secrets() {
 async fn admin_create_users_refuses_case_variants_of_existing_names() {
     let (dir, app) = fixture("case", false);
     let before = config_text(&dir);
-    for users in [json!([{"name":"Alice"}]), json!([{"name":"SAM"}]), json!([{"name":"okuser"},{"name":"Okuser"}])] {
+    for users in [json!([{"name":"Alice"}]), json!([{"name":"MORGAN"}]), json!([{"name":"okuser"},{"name":"Okuser"}])] {
         let (err, v) = tool(&app, ADMIN, "admin_create_users", json!({"users": users, "dry_run": false})).await;
         assert!(err, "{v}");
     }

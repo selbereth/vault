@@ -46,7 +46,7 @@ const CFG: &str = r#"
 host = "s2.example"
 
 [[users]]
-name = "sam"
+name = "morgan"
 role = "admin"
 [[users.grants]]
 folder = "projects"
@@ -62,20 +62,20 @@ access = "readwrite"
 
 [[tokens]]
 label = "agent"
-user = "sam"
+user = "morgan"
 sha256 = "TOKEN_AGENT"
 answer_access = true
 grants = [{ folder = "", access = "readwrite" }]
 
 [[tokens]]
 label = "plain"
-user = "sam"
+user = "morgan"
 sha256 = "TOKEN_PLAIN"
 grants = [{ folder = "", access = "readwrite" }]
 
 [[tokens]]
 label = "narrow"
-user = "sam"
+user = "morgan"
 sha256 = "TOKEN_NARROW"
 answer_access = true
 grants = [{ folder = "shared", access = "read" }]
@@ -96,7 +96,7 @@ fn reason(e: &VaultError) -> String {
 fn req(id: &str, paths: &[&str], level: Access) -> AccessRequest {
     AccessRequest {
         id: id.into(),
-        to: "sam".into(),
+        to: "morgan".into(),
         from: "kid@s1.example".into(),
         from_server: "s1.example".into(),
         keyid: "s1.example:abcd".into(),
@@ -126,7 +126,7 @@ fn world(name: &str, paths: &[&str], level: Access) -> PathBuf {
     let d = tmp(name);
     let mut reg = Registry::default();
     let public = Identity::generate().public_b64();
-    reg.add_pending("s1.example", &public, None, &["sam".to_string()], T0).unwrap();
+    reg.add_pending("s1.example", &public, None, &["morgan".to_string()], T0).unwrap();
     reg.approve("s1.example", "test", T0).unwrap();
     reg.save(&d).unwrap();
     add_request(&d, ID, paths, level);
@@ -142,11 +142,11 @@ fn add_request(d: &Path, id: &str, paths: &[&str], level: Access) {
 }
 
 fn viewer<'a>(d: &'a Path, cfg: &'a Config, now: u64) -> Ctx<'a> {
-    Ctx { data_dir: d, cfg, user: "sam", channel: Channel::Viewer, ip: "127.0.0.1", now }
+    Ctx { data_dir: d, cfg, user: "morgan", channel: Channel::Viewer, ip: "127.0.0.1", now }
 }
 
 fn token<'a>(d: &'a Path, cfg: &'a Config, label: &'a str, flag: bool, grants: &'a [Grant], now: u64) -> Ctx<'a> {
-    Ctx { data_dir: d, cfg, user: "sam", channel: Channel::Token { label, answer_access: flag, grants }, ip: "127.0.0.1", now }
+    Ctx { data_dir: d, cfg, user: "morgan", channel: Channel::Token { label, answer_access: flag, grants }, ip: "127.0.0.1", now }
 }
 
 fn full() -> Vec<Grant> {
@@ -182,7 +182,7 @@ fn token_path_needs_the_flag_and_the_code() {
     // flag on, no code issued yet (the viewer never showed one)
     let e = answer::answer(&token(&d, &c, "agent", true, &g, T0 + 1), ID, Decision::Grant, &grant_with_code(Some("ABCDEF"))).unwrap_err();
     assert_eq!(reason(&e), "no_code_issued");
-    let issued = answer::issue_confirm_code(&d, "sam", ID, T0 + 2).unwrap();
+    let issued = answer::issue_confirm_code(&d, "morgan", ID, T0 + 2).unwrap();
     // flag on, code missing
     let e = answer::answer(&token(&d, &c, "agent", true, &g, T0 + 3), ID, Decision::Grant, &grant_with_code(None)).unwrap_err();
     assert_eq!(reason(&e), "confirm_code_required");
@@ -204,7 +204,7 @@ fn token_path_needs_the_flag_and_the_code() {
 #[test]
 fn the_code_has_the_right_shape_and_is_only_stored_hashed() {
     let d = world("code-shape", &["shared"], Access::Read);
-    let i = answer::issue_confirm_code(&d, "sam", ID, T0 + 1).unwrap();
+    let i = answer::issue_confirm_code(&d, "morgan", ID, T0 + 1).unwrap();
     assert_eq!(i.code.len(), 6);
     assert!(i.code.chars().all(|c| "ABCDEFGHJKMNPQRSTUVWXYZ23456789".contains(c)), "{}", i.code);
     assert_eq!(stored_hash(&d, ID), Some(sha256_hex(i.code.as_bytes())));
@@ -214,12 +214,12 @@ fn the_code_has_the_right_shape_and_is_only_stored_hashed() {
         assert!(!String::from_utf8_lossy(&bytes).contains(&i.code), "code found in {}", e.display());
     }
     // a second issue replaces the first; only the new one works
-    let j = answer::issue_confirm_code(&d, "sam", ID, T0 + 2).unwrap();
+    let j = answer::issue_confirm_code(&d, "morgan", ID, T0 + 2).unwrap();
     assert_eq!(stored_hash(&d, ID), Some(sha256_hex(j.code.as_bytes())));
     // another user cannot get a code for it
-    assert_eq!(answer::issue_confirm_code(&d, "nick", ID, T0 + 2).unwrap_err().kind, Kind::NotFound);
+    assert_eq!(answer::issue_confirm_code(&d, "quinn", ID, T0 + 2).unwrap_err().kind, Kind::NotFound);
     // listing never carries it
-    let list = answer::list_requests(&d, "sam", None, 50, T0 + 3).unwrap();
+    let list = answer::list_requests(&d, "morgan", None, 50, T0 + 3).unwrap();
     let text = serde_json::to_string(&list).unwrap();
     assert!(!text.contains(&j.code) && !text.contains("confirm_code"), "{text}");
     assert_eq!(list[0]["untrusted_text"], "SECRET-REASON-TEXT");
@@ -243,7 +243,7 @@ fn a_code_is_single_use_and_comes_back_after_a_refused_grant() {
     let d = world("code-single", &["shared", "projects/a"], Access::Read);
     let c = cfg();
     let g = full();
-    let code = answer::issue_confirm_code(&d, "sam", ID, T0 + 1).unwrap().code;
+    let code = answer::issue_confirm_code(&d, "morgan", ID, T0 + 1).unwrap().code;
     // a refused grant (private is not delegable... and not requested) hands the code back
     let bad = AnswerInput { folders: Some(vec!["private".into()]), confirm_code: Some(code.clone()), ..Default::default() };
     let e = answer::answer(&token(&d, &c, "agent", true, &g, T0 + 2), ID, Decision::Grant, &bad).unwrap_err();
@@ -255,7 +255,7 @@ fn a_code_is_single_use_and_comes_back_after_a_refused_grant() {
     assert_eq!(stored_hash(&d, ID), None);
     // the same code cannot grant a second request
     add_request(&d, "ar_01JBBBBBBBBB", &["shared"], Access::Read);
-    let i2 = answer::issue_confirm_code(&d, "sam", "ar_01JBBBBBBBBB", T0 + 4).unwrap();
+    let i2 = answer::issue_confirm_code(&d, "morgan", "ar_01JBBBBBBBBB", T0 + 4).unwrap();
     assert_ne!(i2.code, code);
     let e = answer::answer(&token(&d, &c, "agent", true, &g, T0 + 5), "ar_01JBBBBBBBBB", Decision::Grant, &grant_with_code(Some(&code))).unwrap_err();
     assert_eq!(reason(&e), "wrong_confirm_code");
@@ -266,7 +266,7 @@ fn three_wrong_codes_lock_the_token_path_but_not_the_viewer() {
     let d = world("code-lock", &["shared"], Access::Read);
     let c = cfg();
     let g = full();
-    let code = answer::issue_confirm_code(&d, "sam", ID, T0 + 1).unwrap().code;
+    let code = answer::issue_confirm_code(&d, "morgan", ID, T0 + 1).unwrap().code;
     for left in [2u64, 1, 0] {
         let e = answer::answer(&token(&d, &c, "agent", true, &g, T0 + 2), ID, Decision::Grant, &grant_with_code(Some("QQQQQQ"))).unwrap_err();
         assert_eq!(reason(&e), "wrong_confirm_code");
@@ -275,9 +275,9 @@ fn three_wrong_codes_lock_the_token_path_but_not_the_viewer() {
     // even the right code is now refused
     let e = answer::answer(&token(&d, &c, "agent", true, &g, T0 + 3), ID, Decision::Grant, &grant_with_code(Some(&code))).unwrap_err();
     assert_eq!(reason(&e), "code_locked");
-    assert!(answer::issue_confirm_code(&d, "sam", ID, T0 + 4).unwrap().agent_path_closed);
+    assert!(answer::issue_confirm_code(&d, "morgan", ID, T0 + 4).unwrap().agent_path_closed);
     // a new code does not reopen it
-    let fresh = answer::issue_confirm_code(&d, "sam", ID, T0 + 5).unwrap().code;
+    let fresh = answer::issue_confirm_code(&d, "morgan", ID, T0 + 5).unwrap().code;
     let e = answer::answer(&token(&d, &c, "agent", true, &g, T0 + 6), ID, Decision::Grant, &grant_with_code(Some(&fresh))).unwrap_err();
     assert_eq!(reason(&e), "code_locked");
     // deny and snooze by token need no code; the viewer can still grant
@@ -297,21 +297,21 @@ fn viewer_path_needs_no_code_and_deny_by_token_needs_none() {
     assert_eq!(o.grants[0].folder, "shared");
     assert_eq!(o.grants[0].expires_at, Some(T0 + 1 + 30 * DAY), "default duration is the requested one");
     let r = AccessStore::open(&d).unwrap().load_incoming().unwrap().get(ID).unwrap().clone();
-    assert_eq!((r.answered_by.as_deref(), r.answer_via.as_deref()), (Some("sam"), Some("viewer")));
+    assert_eq!((r.answered_by.as_deref(), r.answer_via.as_deref()), (Some("morgan"), Some("viewer")));
 
     // deny through a token without the flag and without a code
     add_request(&d, "ar_01JCCCCCCCCC", &["shared"], Access::Read);
     let g = full();
     let o = answer::answer(&token(&d, &c, "plain", false, &g, T0 + 2), "ar_01JCCCCCCCCC", Decision::Deny, &AnswerInput { block: true, message: "no thanks".into(), ..Default::default() }).unwrap();
     assert_eq!(o.status, RequestStatus::Denied);
-    let policy = fs::read_to_string(d.join("access/policy.toml")).unwrap();
+    let policy = fs::read_to_string(d.join("access/policy/morgan.toml")).unwrap();
     assert!(policy.contains("block_users") && policy.contains("k01jccccccccc@s1.example"), "{policy}");
     // answering again: same decision repeats, the opposite is refused
     assert_eq!(answer::answer(&viewer(&d, &c, T0 + 3), "ar_01JCCCCCCCCC", Decision::Deny, &AnswerInput::default()).unwrap().applied, Applied::Repeated);
     assert_eq!(reason(&answer::answer(&viewer(&d, &c, T0 + 3), "ar_01JCCCCCCCCC", Decision::Grant, &AnswerInput::default()).unwrap_err()), "already_answered");
     // another user's request is not found
     let mut other = viewer(&d, &c, T0 + 3);
-    other.user = "nick";
+    other.user = "quinn";
     assert_eq!(answer::answer(&other, ID, Decision::Deny, &AnswerInput::default()).unwrap_err().kind, Kind::NotFound);
 }
 
@@ -357,7 +357,7 @@ fn widening_is_refused() {
     assert_eq!(status(&d, ID), RequestStatus::Pending);
     // a token cannot hand out what it cannot reach itself
     let narrow = vec![Grant { folder: "elsewhere".into(), access: Access::Read }];
-    let code = answer::issue_confirm_code(&d, "sam", ID, T0 + 2).unwrap().code;
+    let code = answer::issue_confirm_code(&d, "morgan", ID, T0 + 2).unwrap().code;
     let e = answer::answer(&token(&d, &c, "narrow", true, &narrow, T0 + 3), ID, Decision::Grant, &grant_with_code(Some(&code))).unwrap_err();
     assert_eq!(reason(&e), "token_scope");
     // a request that asked what is available needs folders chosen
@@ -414,7 +414,7 @@ fn expired_requests_cannot_be_answered() {
     let c = cfg();
     let e = answer::answer(&viewer(&d, &c, T0 + 14 * DAY + 1), ID, Decision::Grant, &AnswerInput::default()).unwrap_err();
     assert_eq!(e.kind, Kind::Expired);
-    assert_eq!(answer::issue_confirm_code(&d, "sam", ID, T0 + 14 * DAY + 1).unwrap_err().kind, Kind::Expired);
+    assert_eq!(answer::issue_confirm_code(&d, "morgan", ID, T0 + 14 * DAY + 1).unwrap_err().kind, Kind::Expired);
 }
 
 // ---- snooze and revoke -----------------------------------------------------------------------------------
@@ -429,7 +429,7 @@ fn snooze_hides_and_revoke_by_grant_or_request() {
     let until = answer::snooze(&v, ID, 3).unwrap();
     assert_eq!(until, T0 + 1 + 3 * DAY);
     add_request(&d, "ar_01JEEEEEEEEE", &["shared"], Access::Read);
-    let list = answer::list_requests(&d, "sam", Some("pending"), 50, T0 + 2).unwrap();
+    let list = answer::list_requests(&d, "morgan", Some("pending"), 50, T0 + 2).unwrap();
     assert_eq!(list.len(), 2);
     assert_eq!(list[0]["id"], "ar_01JEEEEEEEEE", "snoozed ones go last");
     assert_eq!(list[1]["snoozed"], true);
@@ -452,7 +452,7 @@ fn snooze_hides_and_revoke_by_grant_or_request() {
     assert_eq!(answer::revoke_request(&token(&d, &c, "plain", false, &g, T0 + 3), "ar_01JEEEEEEEEE").unwrap(), Applied::Applied);
     // someone else's grant is not found
     let mut other = viewer(&d, &c, T0 + 3);
-    other.user = "nick";
+    other.user = "quinn";
     assert_eq!(answer::revoke_grant(&other, &o.grants[0].grant_id).unwrap_err().kind, Kind::NotFound);
     assert_eq!(answer::revoke_request(&other, ID).unwrap_err().kind, Kind::NotFound);
 }
@@ -464,7 +464,7 @@ fn audit_has_metadata_and_never_the_reason_or_the_code() {
     let d = world("audit", &["shared"], Access::Read);
     let c = cfg();
     let g = full();
-    let code = answer::issue_confirm_code(&d, "sam", ID, T0 + 1).unwrap().code;
+    let code = answer::issue_confirm_code(&d, "morgan", ID, T0 + 1).unwrap().code;
     let inp = AnswerInput { confirm_code: Some(code.clone()), user_said: Some("yes, give kid shared".into()), ..Default::default() };
     answer::answer(&token(&d, &c, "agent", true, &g, T0 + 2), ID, Decision::Grant, &inp).unwrap();
     let log = fs::read_to_string(d.join("audit.log")).unwrap();
@@ -532,7 +532,7 @@ async fn delivery_to_an_unreachable_server_is_a_retry() {
     j.to_server = "127.0.0.1:9".into();
     assert_eq!(answer::deliver(&d, &c, &j).await, Delivery::Retry);
     // no own server name: also a retry (nothing is lost)
-    let c2 = Config::parse("[[users]]\nname = \"sam\"\n").unwrap();
+    let c2 = Config::parse("[[users]]\nname = \"morgan\"\n").unwrap();
     assert_eq!(answer::deliver(&d, &c2, &j).await, Delivery::Retry);
 }
 
@@ -657,7 +657,7 @@ async fn mcp_tools_for_the_target_side() {
     let (err, v) = call(&app, "agent-token", "answer_access_request", json!({"id":ID,"decision":"grant"})).await;
     assert!(err);
     assert_eq!(v["error"]["details"]["reason"], "confirm_code_required", "{v}");
-    let code = answer::issue_confirm_code(&d, "sam", ID, util_now()).unwrap().code;
+    let code = answer::issue_confirm_code(&d, "morgan", ID, util_now()).unwrap().code;
     let (err, v) = call(&app, "agent-token", "answer_access_request", json!({"id":ID,"decision":"grant","confirm_code":code,"user_said":"ok","duration_days":7})).await;
     assert!(!err, "{v}");
     assert_eq!(v["status"], "granted");

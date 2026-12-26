@@ -18,16 +18,16 @@ fn fixture(name: &str) -> (std::path::PathBuf, Store, Config) {
     fs::create_dir_all(dir.join("notes")).unwrap();
     let cfg = r#"
 [[users]]
-name = "sam"
+name = "morgan"
 role = "admin"
 grants = [{ folder = "", access = "readwrite" }]
 
 [[users]]
-name = "nick"
-grants = [{ folder = "nick", access = "readwrite" }]
+name = "quinn"
+grants = [{ folder = "quinn", access = "readwrite" }]
 "#;
     fs::write(dir.join("vault.toml"), cfg).unwrap();
-    seed(&dir, "nick/x.md", "needle\n");
+    seed(&dir, "quinn/x.md", "needle\n");
     let store = Store::open(&dir).unwrap();
     let c = Config::load(&dir.join("vault.toml")).unwrap();
     (dir, store, c)
@@ -36,9 +36,9 @@ grants = [{ folder = "nick", access = "readwrite" }]
 #[test]
 fn search_scoped_to_a_local_user_is_not_forwarded() {
     let (dir, store, cfg) = fixture("search");
-    let t = cfg.session_principal("sam").unwrap();
+    let t = cfg.session_principal("morgan").unwrap();
     let before = mounts::forwarded_calls(&dir);
-    for f in ["@nick/", "@nick", "@NICK/plans"] {
+    for f in ["@quinn/", "@quinn", "@QUINN/plans"] {
         let a = api::parse_value(json!({ "q": "needle", "folder": f })).unwrap();
         let r = fanout::search(&store, &t, &a);
         assert!(matches!(r, Ok(None)), "{f}: {r:?}");
@@ -49,7 +49,7 @@ fn search_scoped_to_a_local_user_is_not_forwarded() {
 #[test]
 fn search_scoped_to_a_peer_alias_still_takes_the_peer_path() {
     let (dir, store, cfg) = fixture("peer");
-    let t = cfg.session_principal("sam").unwrap();
+    let t = cfg.session_principal("morgan").unwrap();
     let a = api::parse_value(json!({ "q": "needle", "folder": "@bob/x" })).unwrap();
     let r = fanout::search(&store, &t, &a);
     assert!(!matches!(r, Ok(None)), "{r:?}");
@@ -59,12 +59,12 @@ fn search_scoped_to_a_peer_alias_still_takes_the_peer_path() {
 #[test]
 fn viewer_share_ops_on_a_local_user_path_are_not_mount_ops() {
     let (dir, store, cfg) = fixture("viewer");
-    let t = cfg.session_principal("sam").unwrap();
+    let t = cfg.session_principal("morgan").unwrap();
     let before = mounts::forwarded_calls(&dir);
-    let a = api::parse_value(json!({ "path": "@nick/x.md" })).unwrap();
+    let a = api::parse_value(json!({ "path": "@quinn/x.md" })).unwrap();
     let e = viewer::share_create_on_mount(&store, &t, &a).unwrap_err();
     assert_eq!((e.kind, e.message.as_str()), (Kind::BadRequest, "not a mount path"));
-    let a = api::parse_value(json!({ "path": "@NICK/x.md", "id": "abc" })).unwrap();
+    let a = api::parse_value(json!({ "path": "@QUINN/x.md", "id": "abc" })).unwrap();
     let e = viewer::share_revoke_on_mount(&store, &t, &a).unwrap_err();
     assert_eq!((e.kind, e.message.as_str()), (Kind::BadRequest, "not a mount path"));
     assert_eq!(mounts::forwarded_calls(&dir), before);

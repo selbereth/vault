@@ -393,26 +393,15 @@ fn grant_inner(c: &Ctx, req: &AccessRequest, inp: &AnswerInput) -> Result<(Appli
     access::answer_grant(c.data_dir, c.cfg, &ans, &req.id, &wishes, duration, &inp.message, c.now)
 }
 
-/// Add `from` to the user's `block_users` in `policy.toml`.
+/// Add `from` to the user's `block_users` (the user's own policy file).
 fn add_block_user(data_dir: &Path, user: &str, from: &str) -> Result<()> {
     let store = AccessStore::open(data_dir)?;
     let _g = store.lock()?;
-    let path = store.dir().join("policy.toml");
-    let mut table: toml::Table = match std::fs::read_to_string(&path) {
-        Ok(t) => t.parse().map_err(|_| VaultError::internal("storage error"))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
-        Err(_) => return Err(VaultError::internal("storage error")),
-    };
-    let entry = table.entry(user.to_string()).or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    let Some(t) = entry.as_table_mut() else { return Err(VaultError::internal("storage error")) };
-    let list = t.entry("block_users").or_insert_with(|| toml::Value::Array(Vec::new()));
-    if let Some(a) = list.as_array_mut() {
-        if !a.iter().any(|v| v.as_str() == Some(from)) {
-            a.push(toml::Value::String(from.to_string()));
-        }
+    let mut policy = inbound::load_policy(data_dir, user)?;
+    if !policy.block_users.iter().any(|v| v == from) {
+        policy.block_users.push(from.to_string());
     }
-    let text = toml::to_string(&table).map_err(|_| VaultError::internal("storage error"))?;
-    crate::store::write_atomic(&path, text.as_bytes())
+    crate::access::settings::save_policy(data_dir, user, &policy)
 }
 
 /// After a state change of `id`: queue the answer push for S1 and rewrite the note.

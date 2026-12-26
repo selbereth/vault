@@ -16,6 +16,7 @@ pub mod inbound;
 pub mod model;
 pub mod offers;
 pub mod outbound;
+pub mod settings;
 pub mod store;
 pub mod view;
 
@@ -212,8 +213,10 @@ pub fn forget_user(data_dir: &Path, name: &str, now: u64) -> Result<ForgetReport
         if report.aliases_removed > 0 {
             store.save(crate::peer::mounts::USER_ALIASES_FILE, &aliases)?;
         }
-        forget_policy(&store, name)?;
+        settings::forget_user(data_dir, name)?;
         offers::forget_user(&store, name)?;
+        crate::share::forget_user(data_dir, name)?;
+        crate::user_shares::forget_user(data_dir, name)?;
     }
     for r in &notify {
         if let Err(e) = inbound::rewrite_note(data_dir, r) {
@@ -281,22 +284,6 @@ pub fn prune_introduced(store: &AccessStore, data_dir: &Path, reg: &mut Registry
         store.save(crate::peer::mounts::USER_ALIASES_FILE, &aliases)?;
     }
     Ok(gone.len())
-}
-
-/// Remove the `[name]` section of `policy.toml` (block lists must not pass to a new user).
-fn forget_policy(store: &AccessStore, name: &str) -> Result<()> {
-    let path = store.dir().join("policy.toml");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(VaultError::internal("storage error")),
-    };
-    let mut table: toml::Table = text.parse().map_err(|_| VaultError::internal("storage error"))?;
-    if table.remove(name).is_some() {
-        let out = toml::to_string(&table).map_err(|_| VaultError::internal("storage error"))?;
-        crate::store::write_atomic(&path, out.as_bytes())?;
-    }
-    Ok(())
 }
 
 /// What the sweeper changed; the caller pushes `answer` messages and rewrites notes for them.

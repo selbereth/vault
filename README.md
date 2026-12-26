@@ -63,7 +63,7 @@ itself at `/llms.txt`.
 - Run behind a TLS reverse proxy; list the proxy's address in `vault.toml`, for example `trust_proxy = ["192.0.2.5/32"]`. A plain
   `trust_proxy = true` is refused. Set it only when the proxy is the sole way to reach Vault.
 - The listen address comes from `--bind`, then `VAULT_BIND`, then `bind` in `vault.toml`, else `127.0.0.1:8787`.
-- Keep the data folder, `vault.toml`, `shares.toml`, `audit.log` and any backups private. See
+- Keep the data folder, `vault.toml`, `shares/`, `user-shares/`, `audit.log` and any backups private. See
   [docs/BACKUP.md](docs/BACKUP.md) and [docs/DEPLOY.md](docs/DEPLOY.md).
 - Share links are bearer secrets in the URL; treat proxy logs accordingly.
 - Known gaps and design decisions are listed in [server/ASSUMPTIONS.md](server/ASSUMPTIONS.md).

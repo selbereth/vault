@@ -24,7 +24,7 @@ fn now() -> u64 {
 }
 
 fn fixture(name: &str, introduced: bool) -> (PathBuf, Router) {
-    fixture_as(name, introduced, "sam")
+    fixture_as(name, introduced, "morgan")
 }
 
 /// `owner` is the account whose nav banner a test reads. The banner count lives in one
@@ -47,7 +47,7 @@ fn fixture_as(name: &str, introduced: bool, owner: &str) -> (PathBuf, Router) {
     fs::write(&p, format!("{t}{extra}")).unwrap();
     let mut reg = Registry::default();
     let public = Identity::generate().public_b64();
-    let mut users: Vec<String> = ["root", "sam", "dave", "alice", "bob", "carol"].iter().map(|s| s.to_string()).collect();
+    let mut users: Vec<String> = ["root", "morgan", "dave", "alice", "bob", "carol"].iter().map(|s| s.to_string()).collect();
     if !users.iter().any(|u| u == owner) {
         users.push(owner.to_string());
     }
@@ -63,7 +63,7 @@ fn fixture_as(name: &str, introduced: bool, owner: &str) -> (PathBuf, Router) {
 }
 
 fn add_request(dir: &std::path::Path, id: &str, paths: &[&str], level: Access, reason: &str) {
-    add_request_to(dir, "sam", id, paths, level, reason)
+    add_request_to(dir, "morgan", id, paths, level, reason)
 }
 
 fn add_request_to(dir: &std::path::Path, to: &str, id: &str, paths: &[&str], level: Access, reason: &str) {
@@ -152,9 +152,9 @@ async fn anonymous_is_sent_to_login() {
 async fn reason_and_paths_are_escaped_everywhere() {
     let (dir, app) = fixture("b5_escape", false);
     add_request(&dir, ID, &["projects/<b>x</b>"], Access::Read, SCRIPT);
-    let sam = login(&app, "sam", PW, "10.70.1.1").await;
+    let morgan = login(&app, "morgan", PW, "10.70.1.1").await;
     for uri in ["/access".to_string(), format!("/access/{ID}")] {
-        let r = get(&app, &sam, "10.70.1.1", &uri).await;
+        let r = get(&app, &morgan, "10.70.1.1", &uri).await;
         assert_eq!(r.status, StatusCode::OK, "{uri}");
         assert!(!r.body.contains("<script>alert"), "{uri}: raw script in page");
         assert!(!r.body.contains("<img src=x"), "{uri}: raw tag in page");
@@ -163,7 +163,7 @@ async fn reason_and_paths_are_escaped_everywhere() {
         assert!(r.header("cache-control").contains("no-store"));
         assert!(!r.body.contains("<script"), "{uri}: any script element");
     }
-    let d = get(&app, &sam, "10.70.1.1", &format!("/access/{ID}")).await;
+    let d = get(&app, &morgan, "10.70.1.1", &format!("/access/{ID}")).await;
     assert!(d.body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "{}", d.body);
     assert!(d.body.contains("Untrusted"));
     // The sender's own page (requests it sent): messages from the other server are escaped too.
@@ -174,7 +174,7 @@ async fn reason_and_paths_are_escaped_everywhere() {
             b.requests.push(OutRequest {
                 id: "ar_01JVIEWOUT01".into(),
                 user: "dave".into(),
-                to: "nick".into(),
+                to: "quinn".into(),
                 to_server: "s1.example".into(),
                 level: Access::Read,
                 paths: vec!["<i>p</i>".into()],
@@ -205,10 +205,10 @@ async fn reason_and_paths_are_escaped_everywhere() {
 async fn confirm_code_only_in_the_target_users_page() {
     let (dir, app) = fixture("b5_code", false);
     add_request(&dir, ID, &["projects/x"], Access::Read, "please");
-    let sam = login(&app, "sam", PW, "10.70.2.1").await;
+    let morgan = login(&app, "morgan", PW, "10.70.2.1").await;
     let dave = login(&app, "dave", PW, "10.70.2.2").await;
     let root = login(&app, "root", PW, "10.70.2.3").await;
-    let page = get(&app, &sam, "10.70.2.1", &format!("/access/{ID}")).await;
+    let page = get(&app, &morgan, "10.70.2.1", &format!("/access/{ID}")).await;
     assert_eq!(page.status, StatusCode::OK);
     let code = code_in(&page);
     assert_eq!(code.len(), 6);
@@ -216,9 +216,9 @@ async fn confirm_code_only_in_the_target_users_page() {
     assert_eq!(stored, Some(sha256_hex(code.as_bytes())), "the page shows the code whose hash is stored");
     // Nowhere else.
     for (s, ip, uri) in [
-        (&sam, "10.70.2.1", "/access".to_string()),
-        (&sam, "10.70.2.1", "/account/access".to_string()),
-        (&sam, "10.70.2.1", "/view/".to_string()),
+        (&morgan, "10.70.2.1", "/access".to_string()),
+        (&morgan, "10.70.2.1", "/account/access".to_string()),
+        (&morgan, "10.70.2.1", "/view/".to_string()),
         (&dave, "10.70.2.2", format!("/access/{ID}")),
         (&dave, "10.70.2.2", "/access".to_string()),
         (&root, "10.70.2.3", format!("/access/{ID}")),
@@ -229,7 +229,7 @@ async fn confirm_code_only_in_the_target_users_page() {
         assert!(r.header("cache-control").contains("no-store"));
     }
     // A reload makes a new code (the old one stops working).
-    let again = get(&app, &sam, "10.70.2.1", &format!("/access/{ID}")).await;
+    let again = get(&app, &morgan, "10.70.2.1", &format!("/access/{ID}")).await;
     assert_ne!(code_in(&again), code);
 }
 
@@ -237,21 +237,21 @@ async fn confirm_code_only_in_the_target_users_page() {
 async fn post_without_csrf_is_refused_and_changes_nothing() {
     let (dir, app) = fixture("b5_csrf", false);
     add_request(&dir, ID, &["projects/x"], Access::Read, "please");
-    let sam = login(&app, "sam", PW, "10.70.3.1").await;
+    let morgan = login(&app, "morgan", PW, "10.70.3.1").await;
     // Wrong token.
-    let r = send(&app, "POST", &format!("/access/{ID}/answer"), &hs(&sam, "10.70.3.1"), "csrf=wrong&decision=grant&folder=projects%2Fx&level=read").await;
+    let r = send(&app, "POST", &format!("/access/{ID}/answer"), &hs(&morgan, "10.70.3.1"), "csrf=wrong&decision=grant&folder=projects%2Fx&level=read").await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     // No cookie at all.
-    let h: Vec<_> = hs(&sam, "10.70.3.1").into_iter().map(|(k, v)| if k == "cookie" { (k, sam.clone()) } else { (k, v) }).collect();
+    let h: Vec<_> = hs(&morgan, "10.70.3.1").into_iter().map(|(k, v)| if k == "cookie" { (k, morgan.clone()) } else { (k, v) }).collect();
     let r = send(&app, "POST", &format!("/access/{ID}/answer"), &h, &format!("csrf={CSRF}&decision=grant&folder=projects%2Fx&level=read")).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     // Foreign Origin.
-    let mut h = hs(&sam, "10.70.3.1");
+    let mut h = hs(&morgan, "10.70.3.1");
     h.push(("origin", "https://evil.example".to_string()));
     let r = send(&app, "POST", &format!("/access/{ID}/snooze"), &h, &format!("csrf={CSRF}&days=1")).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     for uri in ["/account/access/request", "/account/access/confirm-key"] {
-        let r = send(&app, "POST", uri, &hs(&sam, "10.70.3.1"), "csrf=nope&target=a@b.example").await;
+        let r = send(&app, "POST", uri, &hs(&morgan, "10.70.3.1"), "csrf=nope&target=a@b.example").await;
         assert_eq!(r.status, StatusCode::FORBIDDEN, "{uri}");
     }
     assert_eq!(status_of(&dir, ID), RequestStatus::Pending);
@@ -284,8 +284,8 @@ async fn other_users_get_404_and_cannot_act() {
         .update_outgoing(|b| {
             b.requests.push(OutRequest {
                 id: "ar_01JVIEWOUT02".into(),
-                user: "sam".into(),
-                to: "nick".into(),
+                user: "morgan".into(),
+                to: "quinn".into(),
                 to_server: "s1.example".into(),
                 level: Access::Read,
                 paths: vec![],
@@ -317,7 +317,7 @@ async fn admin_page_is_metadata_only() {
     let (dir, app) = fixture("b5_admin", false);
     add_request(&dir, ID, &[SECRET_FOLDER], Access::Read, "TOPSECRET-REASON");
     let root = login(&app, "root", PW, "10.70.5.1").await;
-    let sam = login(&app, "sam", PW, "10.70.5.2").await;
+    let morgan = login(&app, "morgan", PW, "10.70.5.2").await;
     let r = get(&app, &root, "10.70.5.1", "/admin/access").await;
     assert_eq!(r.status, StatusCode::OK);
     assert!(r.body.contains("s1.example"), "{}", r.body);
@@ -331,7 +331,7 @@ async fn admin_page_is_metadata_only() {
     let list = get(&app, &root, "10.70.5.1", "/access").await;
     assert!(!list.body.contains("TOPSECRET-REASON") && !list.body.contains(SECRET_FOLDER));
     // A member cannot open the admin page.
-    let r = get(&app, &sam, "10.70.5.2", "/admin/access").await;
+    let r = get(&app, &morgan, "10.70.5.2", "/admin/access").await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
 }
 
@@ -342,19 +342,19 @@ async fn an_unverified_new_server_cannot_be_given_write_access() {
     let text = fs::read_to_string(&toml).unwrap();
     fs::write(&toml, format!("{text}\n[access]\nreadwrite_needs_verified_key = true\n")).unwrap();
     add_request(&dir, ID, &["projects/x"], Access::ReadWrite, "please");
-    let sam = login(&app, "sam", PW, "10.70.6.1").await;
-    let page = get(&app, &sam, "10.70.6.1", &format!("/access/{ID}")).await;
+    let morgan = login(&app, "morgan", PW, "10.70.6.1").await;
+    let page = get(&app, &morgan, "10.70.6.1", &format!("/access/{ID}")).await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(!page.body.contains("value=\"readwrite\""), "no write option for a new server: {}", page.body);
     assert!(page.body.contains("read only"));
     assert!(page.body.contains("fingerprint"));
     // The form says readwrite anyway: refused, nothing is written.
-    let r = post(&app, &sam, "10.70.6.1", &format!("/access/{ID}/answer"), "decision=grant&folder=projects%2Fx&level=readwrite&duration=7").await;
+    let r = post(&app, &morgan, "10.70.6.1", &format!("/access/{ID}/answer"), "decision=grant&folder=projects%2Fx&level=readwrite&duration=7").await;
     assert_ne!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
     assert_eq!(status_of(&dir, ID), RequestStatus::Pending);
     assert!(PeerGrants::load(&dir).unwrap().grants.is_empty());
     // Read is still possible without the key check.
-    let r = post(&app, &sam, "10.70.6.1", &format!("/access/{ID}/answer"), "decision=grant&folder=projects%2Fx&level=read&duration=7").await;
+    let r = post(&app, &morgan, "10.70.6.1", &format!("/access/{ID}/answer"), "decision=grant&folder=projects%2Fx&level=read&duration=7").await;
     assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
     assert_eq!(status_of(&dir, ID), RequestStatus::Granted);
     let rows = PeerGrants::load(&dir).unwrap().grants;
@@ -362,10 +362,10 @@ async fn an_unverified_new_server_cannot_be_given_write_access() {
     assert_eq!(rows[0].access, Access::Read);
     assert!(rows[0].expires_at.is_some(), "the shorter duration applies");
     // The granted page offers revoke; revoking ends the grant.
-    let page = get(&app, &sam, "10.70.6.1", &format!("/access/{ID}")).await;
+    let page = get(&app, &morgan, "10.70.6.1", &format!("/access/{ID}")).await;
     assert!(page.body.contains("Revoke access"));
     assert!(!page.body.contains("class=\"codebox\""), "no code for a decided request");
-    let r = post(&app, &sam, "10.70.6.1", &format!("/access/{ID}/revoke"), "").await;
+    let r = post(&app, &morgan, "10.70.6.1", &format!("/access/{ID}/revoke"), "").await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
     assert_eq!(status_of(&dir, ID), RequestStatus::Revoked);
     assert!(PeerGrants::load(&dir).unwrap().grants.iter().all(|g| g.revoked_at.is_some()));
@@ -375,20 +375,20 @@ async fn an_unverified_new_server_cannot_be_given_write_access() {
 async fn paired_servers_may_get_readwrite_and_undelegable_folders_are_refused() {
     let (dir, app) = fixture("b5_paired", false);
     add_request(&dir, ID, &["projects/x", "private/y"], Access::ReadWrite, "please");
-    let sam = login(&app, "sam", PW, "10.70.7.1").await;
-    let page = get(&app, &sam, "10.70.7.1", &format!("/access/{ID}")).await;
+    let morgan = login(&app, "morgan", PW, "10.70.7.1").await;
+    let page = get(&app, &morgan, "10.70.7.1", &format!("/access/{ID}")).await;
     assert!(page.body.contains("value=\"readwrite\""));
     // `private` is not delegable: its box is disabled.
     assert!(page.body.contains("value=\"private/y\" disabled"), "{}", page.body);
     assert!(page.body.contains("value=\"projects/x\" checked"), "{}", page.body);
     // Forcing it anyway is refused and nothing is written.
-    let r = post(&app, &sam, "10.70.7.1", &format!("/access/{ID}/answer"), "decision=grant&folder=private%2Fy&level=read").await;
+    let r = post(&app, &morgan, "10.70.7.1", &format!("/access/{ID}/answer"), "decision=grant&folder=private%2Fy&level=read").await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
     assert!(r.body.contains("not_delegable"));
     assert_eq!(status_of(&dir, ID), RequestStatus::Pending);
     assert!(PeerGrants::load(&dir).unwrap().grants.is_empty());
     // A narrower answer works: one folder, read.
-    let r = post(&app, &sam, "10.70.7.1", &format!("/access/{ID}/answer"), "decision=grant&folder=projects%2Fx&level=read&duration=").await;
+    let r = post(&app, &morgan, "10.70.7.1", &format!("/access/{ID}/answer"), "decision=grant&folder=projects%2Fx&level=read&duration=").await;
     assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
     let rows = PeerGrants::load(&dir).unwrap().grants;
     assert_eq!(rows.len(), 1);
@@ -402,21 +402,21 @@ async fn deny_and_snooze_and_the_nav_banner() {
     let (dir, app) = fixture_as("b5_deny", false, OWNER);
     add_request_to(&dir, OWNER, ID, &["projects/x"], Access::Read, "please");
     add_request_to(&dir, OWNER, "ar_01JVIEWBBBBB", &["projects/y"], Access::Read, "later");
-    let sam = login(&app, OWNER, PW, "10.70.8.1").await;
+    let morgan = login(&app, OWNER, PW, "10.70.8.1").await;
     let dave = login(&app, "dave", PW, "10.70.8.2").await;
-    let home = get(&app, &sam, "10.70.8.1", "/view/").await;
+    let home = get(&app, &morgan, "10.70.8.1", "/view/").await;
     assert!(home.body.contains("Access requests (2)"), "{}", home.body);
     let other = get(&app, &dave, "10.70.8.2", "/view/").await;
     assert!(!other.body.contains("Access requests ("));
-    let r = post(&app, &sam, "10.70.8.1", "/access/ar_01JVIEWBBBBB/snooze", "days=3").await;
+    let r = post(&app, &morgan, "10.70.8.1", "/access/ar_01JVIEWBBBBB/snooze", "days=3").await;
     assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
-    let r = post(&app, &sam, "10.70.8.1", &format!("/access/{ID}/answer"), "decision=deny&message=no+thanks").await;
+    let r = post(&app, &morgan, "10.70.8.1", &format!("/access/{ID}/answer"), "decision=deny&message=no+thanks").await;
     assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
     assert_eq!(status_of(&dir, ID), RequestStatus::Denied);
     assert!(PeerGrants::load(&dir).unwrap().grants.is_empty());
-    let home = get(&app, &sam, "10.70.8.1", "/view/").await;
+    let home = get(&app, &morgan, "10.70.8.1", "/view/").await;
     assert!(!home.body.contains("Access requests ("), "snoozed and denied requests are not counted");
-    let list = get(&app, &sam, "10.70.8.1", "/access?done=denied").await;
+    let list = get(&app, &morgan, "10.70.8.1", "/access?done=denied").await;
     assert!(list.body.contains("Request denied."));
     assert!(list.body.contains("(snoozed)"));
 }
@@ -431,7 +431,7 @@ async fn outgoing_form_validates_and_requests_can_be_withdrawn() {
     assert!(r.body.contains("&lt;b&gt;no-at"));
     assert!(!r.body.contains("<b>no-at"));
     // This server itself is no target.
-    let r = post(&app, &dave, "10.70.9.1", "/account/access/request", &format!("target=nick%40{HOSTN}&reason=hello")).await;
+    let r = post(&app, &dave, "10.70.9.1", "/account/access/request", &format!("target=quinn%40{HOSTN}&reason=hello")).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
     assert!(AccessStore::open(&dir).unwrap().load_outgoing().unwrap().requests.is_empty());
     // Withdraw a pending request of his own.
@@ -442,7 +442,7 @@ async fn outgoing_form_validates_and_requests_can_be_withdrawn() {
             b.requests.push(OutRequest {
                 id: "ar_01JVIEWOUT03".into(),
                 user: "dave".into(),
-                to: "nick".into(),
+                to: "quinn".into(),
                 to_server: "s1.example".into(),
                 level: Access::Read,
                 paths: vec!["docs".into()],

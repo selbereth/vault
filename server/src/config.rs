@@ -89,7 +89,7 @@ pub struct NoteSchema {
     pub fields: Vec<SchemaField>,
 }
 
-fn validate_schemas(list: &mut [NoteSchema]) -> std::result::Result<(), String> {
+pub(crate) fn validate_schemas(list: &mut [NoteSchema]) -> std::result::Result<(), String> {
     let mut seen = HashSet::new();
     for s in list.iter_mut() {
         s.folder = paths::normalize(&s.folder).map_err(|e| format!("note_schema folder: {}", e.message))?;
@@ -448,7 +448,7 @@ impl Private {
     }
 
     /// The path as it may be written to an audit log: inside any home only the home name is kept
-    /// (`nick/(private)`), so a log reader learns no note titles or folder names from it.
+    /// (`quinn/(private)`), so a log reader learns no note titles or folder names from it.
     pub fn redact(&self, path: &str) -> String {
         // F3: normalize first (`./alice/x.md`, `//alice/x.md`, `@alice/x.md`).
         let comps: Vec<&str> = path.split('/').filter(|c| !c.is_empty() && *c != ".").collect();

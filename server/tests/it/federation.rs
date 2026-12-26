@@ -39,7 +39,7 @@ use tower::ServiceExt;
 
 static N: AtomicU32 = AtomicU32::new(0);
 const ADMIN: &str = "admin-token-for-federation-tests-0123456789";
-const T_SAM: &str = "sam-token-for-federation-tests-0123456789";
+const T_MORGAN: &str = "morgan-token-for-federation-tests-0123456789";
 
 /// One in-process server: data dir, router, and the handle that stops it.
 struct Inst {
@@ -65,7 +65,7 @@ fn seed(dir: &PathBuf, rel: &str, text: &str) {
 
 impl Inst {
     /// Reserve a port, write the config (host = the reserved address) and start serving.
-    async fn start(label: &str, with_sam: bool) -> Inst {
+    async fn start(label: &str, with_morgan: bool) -> Inst {
         let dir = tmp(label);
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = l.local_addr().unwrap().to_string();
@@ -73,10 +73,10 @@ impl Inst {
             "[peer]\nallow_http_loopback = true\nhost = \"{host}\"\n\n[[users]]\nname = \"root\"\nrole = \"admin\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[tokens]]\nlabel = \"root\"\nuser = \"root\"\nsha256 = \"{}\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n",
             hash_token(ADMIN)
         );
-        if with_sam {
+        if with_morgan {
             cfg.push_str(&format!(
-                "\n[[users]]\nname = \"sam\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[tokens]]\nlabel = \"sam\"\nuser = \"sam\"\nsha256 = \"{}\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n",
-                hash_token(T_SAM)
+                "\n[[users]]\nname = \"morgan\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[tokens]]\nlabel = \"morgan\"\nuser = \"morgan\"\nsha256 = \"{}\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n",
+                hash_token(T_MORGAN)
             ));
         }
         fs::write(dir.join("vault.toml"), cfg).unwrap();
@@ -142,13 +142,13 @@ impl Inst {
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
-    /// Agent/API call as sam.
+    /// Agent/API call as morgan.
     async fn api(&self, op: &str, body: Value) -> (u16, Value) {
         let req = Request::builder()
             .method("POST")
             .uri(format!("/api/{op}"))
             .header(header::CONTENT_TYPE, "application/json")
-            .header(header::AUTHORIZATION, format!("Bearer {T_SAM}"))
+            .header(header::AUTHORIZATION, format!("Bearer {T_MORGAN}"))
             .body(Body::from(body.to_string()))
             .unwrap();
         let resp = self.app.clone().oneshot(req).await.unwrap();
@@ -207,7 +207,7 @@ fn mount_status(v: &Value, alias: &str) -> String {
     rows.iter().find(|r| r["alias"] == alias).unwrap_or_else(|| panic!("no {alias} in {v}"))["status"].as_str().unwrap_or("").to_string()
 }
 
-/// A = grantee (sam's server), B = owner. Paired through the admin endpoints, granted by CLI.
+/// A = grantee (morgan's server), B = owner. Paired through the admin endpoints, granted by CLI.
 async fn paired() -> (Inst, Inst) {
     let a = Inst::start("a", true).await;
     let b = Inst::start("b", false).await;
@@ -235,10 +235,10 @@ async fn paired() -> (Inst, Inst) {
     assert_eq!(b.registry().peer(&a.host).unwrap().public, a.key().public_b64());
     assert_eq!(a.registry().peer(&b.host).unwrap().public, b.key().public_b64());
 
-    // Grant: B's admin gives sam@A readwrite on projects/demo through the CLI.
-    let (code, out, err) = b.cli(&["grant", "add", "--peer", &a.host, "--user", "sam", "--folder", "projects/demo", "--access", "readwrite"]).await;
+    // Grant: B's admin gives morgan@A readwrite on projects/demo through the CLI.
+    let (code, out, err) = b.cli(&["grant", "add", "--peer", &a.host, "--user", "morgan", "--folder", "projects/demo", "--access", "readwrite"]).await;
     assert_eq!(code, 0, "{out} / {err}");
-    assert!(out.contains(&format!("sam@{}", a.host)), "{out}");
+    assert!(out.contains(&format!("morgan@{}", a.host)), "{out}");
     (a, b)
 }
 
@@ -271,7 +271,7 @@ async fn federation_two_instances_pair_share_survive_a_restart_rotate_and_revoke
     // A new note with `absent`, stamped with the acting user.
     let (s, v) = a.api("write", json!({ "path": "@bob/projects/demo/new.md", "content": "hello\n", "checksum": "absent" })).await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(v["author"], format!("sam@{}", a.host));
+    assert_eq!(v["author"], format!("morgan@{}", a.host));
     assert_eq!(fs::read_to_string(b.dir.join("notes/projects/demo/new.md")).unwrap(), "hello\n");
 
     // ---- search fan-out with provenance ------------------------------------------------------------
@@ -293,7 +293,7 @@ async fn federation_two_instances_pair_share_survive_a_restart_rotate_and_revoke
     let url = v["url"].as_str().unwrap();
     assert!(url.starts_with(&format!("http://{}/view/projects/demo/b.md?share=shl_", b.host)), "{url}");
     assert!(!url.contains(&a.host));
-    assert!(!a.dir.join("shares.toml").exists(), "the grantee keeps no record of the link");
+    assert!(!a.dir.join("shares").exists(), "the grantee keeps no record of the link");
 
     // ---- kill B: honest unreachable, partial results, wikilinks degrade ----------------------------------
     b.kill().await;
@@ -328,7 +328,7 @@ async fn federation_two_instances_pair_share_survive_a_restart_rotate_and_revoke
 
     // ---- replay of a captured signed request ----------------------------------------------------------------
     let client = PeerClient::new(a.key(), &a.host, true);
-    let acting = format!("sam@{}", a.host);
+    let acting = format!("morgan@{}", a.host);
     let base = format!("http://{}", b.host);
     let req = client.build_request(&base, "whoami", &acting, &json!({})).unwrap();
     let headers: Vec<(String, String)> = req.headers.iter().filter(|(k, _)| k != "content-type").cloned().collect();

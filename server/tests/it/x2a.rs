@@ -535,9 +535,13 @@ async fn api_responses_are_not_cacheable_or_sniffable_and_files_are_private() {
     assert_eq!(r.header("cache-control"), "no-store");
     assert_eq!(r.header("x-content-type-options"), "nosniff");
     let _ = share_url(&app, r#"{"path":"projects/a.md"}"#).await;
-    for f in ["shares.toml", "audit.log"] {
-        assert_eq!(fs::metadata(dir.join(f)).unwrap().permissions().mode() & 0o777, 0o600, "{f}");
+    let mut share_files = 0;
+    for e in fs::read_dir(dir.join("shares")).unwrap().flatten() {
+        assert_eq!(fs::metadata(e.path()).unwrap().permissions().mode() & 0o777, 0o600, "{:?}", e.path());
+        share_files += 1;
     }
+    assert!(share_files >= 1, "a link was made, so a per-user share file exists");
+    assert_eq!(fs::metadata(dir.join("audit.log")).unwrap().permissions().mode() & 0o777, 0o600, "audit.log");
 }
 
 // ---- Finding 6: concurrent share updates -------------------------------------------------------
@@ -567,7 +571,7 @@ fn concurrent_share_create_and_revoke_lose_nothing() {
             .collect();
         hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    let all = share::load(&dir).expect("shares.toml is valid TOML");
+    let all = share::load(&dir).expect("share files are valid TOML");
     assert_eq!(all.len(), threads * per, "a create was lost");
     for id in ids.iter().flatten() {
         let rec = all.iter().find(|r| &r.id == id).expect("record kept");

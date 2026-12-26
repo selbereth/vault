@@ -26,9 +26,9 @@ use vault::{
 
 static N: AtomicU32 = AtomicU32::new(0);
 const GRANTEE_HOST: &str = "alice-host.example";
-const SAM: &str = "sam@alice-host.example";
+const MORGAN: &str = "morgan@alice-host.example";
 const KIM: &str = "kim@alice-host.example";
-const T_SAM: &str = "sam-viewer-token-0123456789";
+const T_MORGAN: &str = "morgan-viewer-token-0123456789";
 const T_KIM: &str = "kim-viewer-token-0123456789";
 
 fn tmp(label: &str) -> PathBuf {
@@ -81,7 +81,7 @@ async fn world(label: &str) -> World {
     reg.approve(GRANTEE_HOST, "test", now - 90).unwrap();
     reg.save(&owner_dir).unwrap();
     let mut g = PeerGrants::load(&owner_dir).unwrap();
-    g.add(SAM, "projects/demo", Access::ReadWrite, "root", now, None).unwrap();
+    g.add(MORGAN, "projects/demo", Access::ReadWrite, "root", now, None).unwrap();
     g.add(KIM, "projects/demo", Access::Read, "root", now, None).unwrap();
     g.save(&owner_dir).unwrap();
     let owner = vault::http::app(&owner_dir).unwrap();
@@ -103,7 +103,7 @@ allow_http_loopback = true
 host = "{GRANTEE_HOST}"
 
 [[users]]
-name = "sam"
+name = "morgan"
 password_hash = "{h}"
 grants = [{{ folder = "", access = "readwrite" }}]
 
@@ -118,8 +118,8 @@ password_hash = "{h}"
 grants = [{{ folder = "local", access = "readwrite" }}]
 
 [[tokens]]
-label = "sam-rw"
-user = "sam"
+label = "morgan-rw"
+user = "morgan"
 sha256 = "{a}"
 grants = [{{ folder = "", access = "readwrite" }}]
 
@@ -129,7 +129,7 @@ user = "kim"
 sha256 = "{b}"
 grants = [{{ folder = "", access = "readwrite" }}]
 "#,
-            a = hash_token(T_SAM),
+            a = hash_token(T_MORGAN),
             b = hash_token(T_KIM),
         ),
     )
@@ -182,9 +182,9 @@ fn peer_audit(dir: &PathBuf) -> Vec<Value> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_logged_in_human_sees_a_remote_note_fetched_as_the_acting_user() {
     let w = world("view").await;
-    let sam = session(&w, "sam").await;
+    let morgan = session(&w, "morgan").await;
 
-    let r = get(&w.grantee, "/view/@bob/projects/demo/a.md", Some(&sam)).await;
+    let r = get(&w.grantee, "/view/@bob/projects/demo/a.md", Some(&morgan)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert!(r.body.contains("owner-note-body"), "{}", r.body);
     assert!(r.body.contains("Alpha plan"), "frontmatter title is used: {}", r.body);
@@ -195,22 +195,22 @@ async fn a_logged_in_human_sees_a_remote_note_fetched_as_the_acting_user() {
     assert!(r.body.contains("href=\"/view/@bob/projects/demo/a.md?raw=1\""), "{}", r.body);
 
     // ?raw=1 is the stored text, as text/plain.
-    let raw = get(&w.grantee, "/view/@bob/projects/demo/a.md?raw=1", Some(&sam)).await;
+    let raw = get(&w.grantee, "/view/@bob/projects/demo/a.md?raw=1", Some(&morgan)).await;
     assert_eq!(raw.status, StatusCode::OK);
     assert!(raw.header("content-type").starts_with("text/plain"), "{}", raw.header("content-type"));
     assert_eq!(raw.body, NOTE_A);
 
     // Folders, with and without the trailing slash, and the mount root (the granted folders).
     for uri in ["/view/@bob/projects/demo/", "/view/@bob/projects/demo"] {
-        let l = get(&w.grantee, uri, Some(&sam)).await;
+        let l = get(&w.grantee, uri, Some(&morgan)).await;
         assert_eq!(l.status, StatusCode::OK, "{uri}: {}", l.body);
         assert!(l.body.contains("href=\"/view/@bob/projects/demo/a.md\""), "{}", l.body);
         assert!(l.body.contains("href=\"/view/@bob/projects/demo/sub/\""), "{}", l.body);
         assert!(!l.body.contains("projects/other"), "{}", l.body);
     }
-    let sub = get(&w.grantee, "/view/@bob/projects/demo/sub", Some(&sam)).await;
+    let sub = get(&w.grantee, "/view/@bob/projects/demo/sub", Some(&morgan)).await;
     assert!(sub.body.contains("href=\"/view/@bob/projects/demo/sub/c.md\""), "{}", sub.body);
-    let root = get(&w.grantee, "/view/@bob/", Some(&sam)).await;
+    let root = get(&w.grantee, "/view/@bob/", Some(&morgan)).await;
     assert_eq!(root.status, StatusCode::OK, "{}", root.body);
     assert!(root.body.contains("href=\"/view/@bob/projects/demo/\""), "{}", root.body);
     assert!(!root.body.contains("other"), "{}", root.body);
@@ -218,7 +218,7 @@ async fn a_logged_in_human_sees_a_remote_note_fetched_as_the_acting_user() {
     // The owner saw the call as the acting user, with a grant.
     let log = peer_audit(&w.owner_dir);
     let hit = log.iter().find(|l| l["op"] == "read" && l["path"] == "projects/demo/a.md").expect("owner audited the read");
-    assert_eq!(hit["actor"], SAM);
+    assert_eq!(hit["actor"], MORGAN);
     assert_eq!(hit["result"], "ok");
     assert!(hit["grant_id"].is_string());
 }
@@ -226,13 +226,13 @@ async fn a_logged_in_human_sees_a_remote_note_fetched_as_the_acting_user() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_user_without_a_grant_gets_the_same_page_as_a_missing_note() {
     let w = world("nogrant").await;
-    let sam = session(&w, "sam").await;
+    let morgan = session(&w, "morgan").await;
     let tim = session(&w, "tim").await;
 
     // On the owner but outside the grant / missing on the owner / alias that does not exist.
-    let denied = get(&w.grantee, "/view/@bob/projects/other/x.md", Some(&sam)).await;
-    let missing = get(&w.grantee, "/view/@bob/projects/demo/nope.md", Some(&sam)).await;
-    let unknown = get(&w.grantee, "/view/@nobody/projects/demo/a.md", Some(&sam)).await;
+    let denied = get(&w.grantee, "/view/@bob/projects/other/x.md", Some(&morgan)).await;
+    let missing = get(&w.grantee, "/view/@bob/projects/demo/nope.md", Some(&morgan)).await;
+    let unknown = get(&w.grantee, "/view/@nobody/projects/demo/a.md", Some(&morgan)).await;
     for r in [&denied, &missing, &unknown] {
         assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
     }
@@ -240,7 +240,7 @@ async fn a_user_without_a_grant_gets_the_same_page_as_a_missing_note() {
     assert_eq!(denied.body, unknown.body);
     assert!(!denied.body.contains("ungranted-body"));
     // A folder outside the grant looks the same too.
-    let folder = get(&w.grantee, "/view/@bob/projects/other/", Some(&sam)).await;
+    let folder = get(&w.grantee, "/view/@bob/projects/other/", Some(&morgan)).await;
     assert_eq!((folder.status, &folder.body), (StatusCode::NOT_FOUND, &denied.body));
 
     // A local user whose own grants do not reach the mount: the same page, and no peer is asked.
@@ -264,11 +264,11 @@ async fn a_user_without_a_grant_gets_the_same_page_as_a_missing_note() {
 #[tokio::test(flavor = "multi_thread")]
 async fn revoked_and_unreachable_mounts_render_a_status_page_not_a_blank() {
     let w = world("status").await;
-    let sam = session(&w, "sam").await;
-    let dead = get(&w.grantee, "/view/@dead/projects/demo/a.md", Some(&sam)).await;
+    let morgan = session(&w, "morgan").await;
+    let dead = get(&w.grantee, "/view/@dead/projects/demo/a.md", Some(&morgan)).await;
     assert_eq!(dead.status, StatusCode::BAD_GATEWAY, "{}", dead.body);
     assert!(dead.body.contains("peer_unreachable") && dead.body.contains("refused"), "{}", dead.body);
-    let gone = get(&w.grantee, "/view/@gone/x.md", Some(&sam)).await;
+    let gone = get(&w.grantee, "/view/@gone/x.md", Some(&morgan)).await;
     assert_eq!(gone.status, StatusCode::FORBIDDEN, "{}", gone.body);
     assert!(gone.body.contains("peer_revoked"), "{}", gone.body);
     let _ = w.dead_host;
@@ -280,7 +280,7 @@ async fn revoked_and_unreachable_mounts_render_a_status_page_not_a_blank() {
 async fn share_create_on_a_mount_returns_the_owners_url_and_the_link_reads_exactly_its_target() {
     let w = world("share").await;
     let before = mounts::forwarded_calls(&w.grantee_dir);
-    let (s, v) = api(&w.grantee, T_SAM, "share_create", json!({ "path": "@bob/projects/demo/a.md" })).await;
+    let (s, v) = api(&w.grantee, T_MORGAN, "share_create", json!({ "path": "@bob/projects/demo/a.md" })).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(mounts::forwarded_calls(&w.grantee_dir), before + 1);
     let url = v["url"].as_str().unwrap().to_string();
@@ -291,10 +291,10 @@ async fn share_create_on_a_mount_returns_the_owners_url_and_the_link_reads_exact
     assert_eq!(v["remote_target"], "projects/demo/a.md");
     assert_eq!(v["kind"], "note");
     assert_eq!(v["never_expires"], false);
-    assert_eq!(v["created_by"], SAM);
+    assert_eq!(v["created_by"], MORGAN);
     assert!(v["expires_at"].is_string() && v["id"].as_str().unwrap().starts_with("shl_"));
     // The grantee keeps nothing about the link.
-    assert!(!w.grantee_dir.join("shares.toml").exists());
+    assert!(!w.grantee_dir.join("shares").exists());
 
     // The link, opened on the owner without any login: exactly its target, read only.
     let rel = local_part(&url, &w.bro_host);
@@ -317,7 +317,7 @@ async fn share_create_on_a_mount_returns_the_owners_url_and_the_link_reads_exact
     assert_eq!(g.status, StatusCode::NOT_FOUND);
 
     // A folder link covers the folder and nothing else.
-    let (s, f) = api(&w.grantee, T_SAM, "share_create", json!({ "path": "@bob/projects/demo/sub" })).await;
+    let (s, f) = api(&w.grantee, T_MORGAN, "share_create", json!({ "path": "@bob/projects/demo/sub" })).await;
     assert_eq!(s, StatusCode::OK, "{f}");
     assert_eq!(f["kind"], "folder");
     let frel = local_part(f["url"].as_str().unwrap(), &w.bro_host);
@@ -328,15 +328,15 @@ async fn share_create_on_a_mount_returns_the_owners_url_and_the_link_reads_exact
     assert_eq!(outside.status, StatusCode::NOT_FOUND);
 
     // The creator revokes through the mount; the link is dead at once.
-    let (s, rv) = api(&w.grantee, T_SAM, "share_revoke", json!({ "id": v["id"], "path": "@bob/projects/demo/a.md" })).await;
+    let (s, rv) = api(&w.grantee, T_MORGAN, "share_revoke", json!({ "id": v["id"], "path": "@bob/projects/demo/a.md" })).await;
     assert_eq!(s, StatusCode::OK, "{rv}");
     assert_eq!(rv["revoked"], true);
     let dead = get(&w.owner, &rel, None).await;
     assert_eq!(dead.status, StatusCode::NOT_FOUND);
     // The audit trail names the acting user for each call.
     let log = peer_audit(&w.owner_dir);
-    assert!(log.iter().any(|l| l["op"] == "share.create" && l["actor"] == SAM && l["result"] == "ok"), "{log:?}");
-    assert!(log.iter().any(|l| l["op"] == "share.revoke" && l["actor"] == SAM && l["result"] == "ok"), "{log:?}");
+    assert!(log.iter().any(|l| l["op"] == "share.create" && l["actor"] == MORGAN && l["result"] == "ok"), "{log:?}");
+    assert!(log.iter().any(|l| l["op"] == "share.revoke" && l["actor"] == MORGAN && l["result"] == "ok"), "{log:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -345,23 +345,23 @@ async fn share_expiry_is_a_list_of_named_options_and_never_is_allowed() {
     let before = mounts::forwarded_calls(&w.grantee_dir);
     // Anything outside 1, 14, 90 days is refused with the list, before a call leaves.
     for bad in [0u64, 7, 30, 365] {
-        let (s, v) = api(&w.grantee, T_SAM, "share_create", json!({ "path": "@bob/projects/demo/a.md", "expires_in_days": bad })).await;
+        let (s, v) = api(&w.grantee, T_MORGAN, "share_create", json!({ "path": "@bob/projects/demo/a.md", "expires_in_days": bad })).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
         let msg = v["message"].as_str().or_else(|| v["error"]["message"].as_str()).unwrap_or("");
         assert!(msg.contains("valid options: 1, 14 (default), 90"), "{msg}");
     }
-    let (s, v) = api(&w.grantee, T_SAM, "share_create", json!({ "path": "@bob/projects/demo/a.md", "expires_in_days": 3, "never": true })).await;
+    let (s, v) = api(&w.grantee, T_MORGAN, "share_create", json!({ "path": "@bob/projects/demo/a.md", "expires_in_days": 3, "never": true })).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     assert_eq!(mounts::forwarded_calls(&w.grantee_dir), before, "refused before any network call");
 
     // never, 1 day and the default (14 days) all work; the owner's records show the real lifetime.
-    let (s, never) = api(&w.grantee, T_SAM, "share_create", json!({ "path": "@bob/projects/demo/a.md", "never": true })).await;
+    let (s, never) = api(&w.grantee, T_MORGAN, "share_create", json!({ "path": "@bob/projects/demo/a.md", "never": true })).await;
     assert_eq!(s, StatusCode::OK, "{never}");
     assert_eq!(never["never_expires"], true);
     assert!(never["expires_at"].is_null());
-    let (s, one) = api(&w.grantee, T_SAM, "share_create", json!({ "path": "@bob/projects/demo/b.md", "expires_in_days": 1 })).await;
+    let (s, one) = api(&w.grantee, T_MORGAN, "share_create", json!({ "path": "@bob/projects/demo/b.md", "expires_in_days": 1 })).await;
     assert_eq!(s, StatusCode::OK, "{one}");
-    let (s, dflt) = api(&w.grantee, T_SAM, "share_create", json!({ "path": "@bob/projects/demo/sub/c.md" })).await;
+    let (s, dflt) = api(&w.grantee, T_MORGAN, "share_create", json!({ "path": "@bob/projects/demo/sub/c.md" })).await;
     assert_eq!(s, StatusCode::OK, "{dflt}");
     let recs = share::load(&w.owner_dir).unwrap();
     let find = |v: &Value| recs.iter().find(|r| Some(r.id.as_str()) == v["id"].as_str()).unwrap().clone();
@@ -369,7 +369,7 @@ async fn share_expiry_is_a_list_of_named_options_and_never_is_allowed() {
     assert!(rn.never_expires);
     assert_eq!(r1.expires_at - r1.created_at, 86_400);
     assert_eq!(r14.expires_at - r14.created_at, 14 * 86_400);
-    assert_eq!(r14.created_by, SAM);
+    assert_eq!(r14.created_by, MORGAN);
     // The never-expiring link still opens.
     let rel = local_part(never["url"].as_str().unwrap(), &w.bro_host);
     assert_eq!(get(&w.owner, &rel, None).await.status, StatusCode::OK);
@@ -377,10 +377,10 @@ async fn share_expiry_is_a_list_of_named_options_and_never_is_allowed() {
     // The owner's own check: named options on the wire, and the access level is a list too.
     let me = Identity::load_or_create(&w.grantee_dir).unwrap();
     let client = PeerClient::new(me, GRANTEE_HOST, true);
-    let e = client.call(&w.bro_host, "share.create", SAM, &json!({ "path": "projects/demo/a.md", "expires": "7d" })).await.unwrap_err();
+    let e = client.call(&w.bro_host, "share.create", MORGAN, &json!({ "path": "projects/demo/a.md", "expires": "7d" })).await.unwrap_err();
     assert_eq!(e.kind, Kind::BadRequest);
     assert!(e.message.contains("valid options: 1d, 14d (default), 90d, never"), "{}", e.message);
-    let e = client.call(&w.bro_host, "share.create", SAM, &json!({ "path": "projects/demo/a.md", "access": "readwrite" })).await.unwrap_err();
+    let e = client.call(&w.bro_host, "share.create", MORGAN, &json!({ "path": "projects/demo/a.md", "access": "readwrite" })).await.unwrap_err();
     assert_eq!(e.kind, Kind::BadRequest);
     assert!(e.message.contains("valid options: read"), "{}", e.message);
 }
@@ -409,10 +409,10 @@ async fn a_read_only_grantee_cannot_create_a_link_and_an_ungranted_path_is_not_f
     assert_eq!(v["error"]["details"]["required"], "readwrite", "{v}");
     assert!(share::load(&w.owner_dir).unwrap().is_empty(), "no link was made");
     // Outside every grant the owner answers not_found (no existence leak).
-    let (s, v) = api(&w.grantee, T_SAM, "share_create", json!({ "path": "@bob/projects/other/x.md" })).await;
+    let (s, v) = api(&w.grantee, T_MORGAN, "share_create", json!({ "path": "@bob/projects/other/x.md" })).await;
     assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
     // The root of a mount is never shared.
-    let (s, _) = api(&w.grantee, T_SAM, "share_create", json!({ "path": "@bob" })).await;
+    let (s, _) = api(&w.grantee, T_MORGAN, "share_create", json!({ "path": "@bob" })).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert!(share::load(&w.owner_dir).unwrap().is_empty());
 }
@@ -423,7 +423,7 @@ async fn a_link_dies_with_the_grant_and_with_the_peer() {
     let make = |path: &'static str| {
         let app = w.grantee.clone();
         async move {
-            let (s, v) = api(&app, T_SAM, "share_create", json!({ "path": path })).await;
+            let (s, v) = api(&app, T_MORGAN, "share_create", json!({ "path": path })).await;
             assert_eq!(s, StatusCode::OK, "{v}");
             v["url"].as_str().unwrap().to_string()
         }
@@ -435,7 +435,7 @@ async fn a_link_dies_with_the_grant_and_with_the_peer() {
     // The owner revokes the grant: the link is dead on its next use, no cache.
     let now = util::now_secs();
     let mut g = PeerGrants::load(&w.owner_dir).unwrap();
-    let ids: Vec<String> = g.grants.iter().filter(|x| x.grantee == SAM).map(|x| x.id.clone()).collect();
+    let ids: Vec<String> = g.grants.iter().filter(|x| x.grantee == MORGAN).map(|x| x.id.clone()).collect();
     for id in &ids {
         g.revoke(id, now).unwrap();
     }
@@ -444,7 +444,7 @@ async fn a_link_dies_with_the_grant_and_with_the_peer() {
 
     // A new grant does not resurrect the old link's reach... a fresh link works again.
     let mut g = PeerGrants::load(&w.owner_dir).unwrap();
-    g.add(SAM, "projects/demo", Access::ReadWrite, "root", now, None).unwrap();
+    g.add(MORGAN, "projects/demo", Access::ReadWrite, "root", now, None).unwrap();
     g.save(&w.owner_dir).unwrap();
     let url2 = make("@bob/projects/demo/b.md").await;
     let rel2 = local_part(&url2, &w.bro_host);
@@ -461,15 +461,15 @@ async fn a_link_dies_with_the_grant_and_with_the_peer() {
 async fn the_sidebar_tree_lists_mounted_folders_and_opens_the_way_to_the_current_note() {
     let w = world("tree").await;
     let side = |body: &str| body.split("<nav class=\"side\"").nth(1).map(|s| s.split("</nav>").next().unwrap().to_string()).unwrap_or_default();
-    let sam = session(&w, "sam").await;
+    let morgan = session(&w, "morgan").await;
 
     // At the root: the local folder and the mount with its granted folder, nothing listed below it.
-    let s = side(&get(&w.grantee, "/view/", Some(&sam)).await.body);
+    let s = side(&get(&w.grantee, "/view/", Some(&morgan)).await.body);
     assert!(s.contains("local/") && s.contains("@bob/") && s.contains("/view/@bob/projects/demo/"), "{s}");
     assert!(!s.contains("b.md") && !s.contains("projects/other"), "{s}");
 
     // Inside the mount the tree stays, opened down to the note, with its siblings.
-    let r = get(&w.grantee, "/view/@bob/projects/demo/sub/c.md", Some(&sam)).await;
+    let r = get(&w.grantee, "/view/@bob/projects/demo/sub/c.md", Some(&morgan)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let s = side(&r.body);
     assert!(s.contains("/view/@bob/projects/demo/b.md") && s.contains("/view/@bob/projects/demo/sub/c.md"), "{s}");

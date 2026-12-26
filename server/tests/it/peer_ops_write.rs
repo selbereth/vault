@@ -487,7 +487,7 @@ async fn a_foreign_acting_user_cannot_write() {
 async fn a_remote_writer_is_recorded_as_name_at_server() {
     let o = owner("lastedit").await;
     o.grant(BRO, "projects/demo", Access::ReadWrite);
-    o.call(BRO, "write", json!({"path": "projects/demo/m.md", "content": "---\nlast_edited_by: sam\n---\nhi\n", "if_checksum": "absent"}))
+    o.call(BRO, "write", json!({"path": "projects/demo/m.md", "content": "---\nlast_edited_by: morgan\n---\nhi\n", "if_checksum": "absent"}))
         .await
         .unwrap();
     let r = o.call(BRO, "read", json!({"path": "projects/demo/m.md"})).await.unwrap();

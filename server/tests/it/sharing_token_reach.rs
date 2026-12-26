@@ -25,8 +25,8 @@ fn fixture(name: &str) -> (Store, Config) {
     let cfg = format!(
         r#"
 [[users]]
-name = "nick"
-grants = [{{ folder = "nick", access = "readwrite" }}]
+name = "quinn"
+grants = [{{ folder = "quinn", access = "readwrite" }}]
 
 [[users]]
 name = "ann"
@@ -85,12 +85,12 @@ grants = [{{ folder = "dis", access = "readwrite" }}]
         dis = hash_token(T_DIS),
     );
     fs::write(dir.join("vault.toml"), cfg).unwrap();
-    seed(&dir, "nick/plans/a.md", "plan a\n");
-    seed(&dir, "nick/secret.md", "secret\n");
+    seed(&dir, "quinn/plans/a.md", "plan a\n");
+    seed(&dir, "quinn/secret.md", "secret\n");
     seed(&dir, "ann/own.md", "ann\n");
     let mut t = UserShares::load(&dir).unwrap();
-    t.add("nick", "nick/plans", "ann", Access::Read, 10).unwrap();
-    t.add("nick", "nick/plans", "dis", Access::Read, 10).unwrap();
+    t.add("quinn", "quinn/plans", "ann", Access::Read, 10).unwrap();
+    t.add("quinn", "quinn/plans", "dis", Access::Read, 10).unwrap();
     t.save(&dir).unwrap();
     let store = Store::open(&dir).unwrap();
     let c = Config::load(&dir.join("vault.toml")).unwrap();
@@ -106,8 +106,8 @@ fn principal(cfg: &Config, store: &Store, bearer: &str) -> Option<vault::config:
 fn token_with_exactly_the_user_grants_reads_the_share() {
     let (store, cfg) = fixture("exact");
     let t = principal(&cfg, &store, T_EXACT).unwrap();
-    assert_eq!(store.read(&t, "nick/plans/a.md").unwrap().content, "plan a\n");
-    assert!(store.read(&t, "nick/secret.md").is_err());
+    assert_eq!(store.read(&t, "quinn/plans/a.md").unwrap().content, "plan a\n");
+    assert!(store.read(&t, "quinn/secret.md").is_err());
     assert_eq!(store.read(&t, "ann/own.md").unwrap().content, "ann\n");
 }
 
@@ -115,7 +115,7 @@ fn token_with_exactly_the_user_grants_reads_the_share() {
 fn token_missing_one_user_grant_does_not() {
     let (store, cfg) = fixture("drop");
     let t = principal(&cfg, &store, T_DROP).unwrap();
-    assert!(store.read(&t, "nick/plans/a.md").is_err());
+    assert!(store.read(&t, "quinn/plans/a.md").is_err());
     assert_eq!(store.read(&t, "ann/own.md").unwrap().content, "ann\n");
 }
 
@@ -123,15 +123,15 @@ fn token_missing_one_user_grant_does_not() {
 fn root_readwrite_token_reads_the_share() {
     let (store, cfg) = fixture("root");
     let t = principal(&cfg, &store, T_ROOT).unwrap();
-    assert_eq!(store.read(&t, "nick/plans/a.md").unwrap().content, "plan a\n");
-    assert!(store.read(&t, "nick/secret.md").is_err());
+    assert_eq!(store.read(&t, "quinn/plans/a.md").unwrap().content, "plan a\n");
+    assert!(store.read(&t, "quinn/secret.md").is_err());
 }
 
 #[test]
 fn narrowed_token_whose_own_grant_covers_the_path_still_reads() {
     let (store, cfg) = fixture("cover");
     let t = principal(&cfg, &store, T_COVER).unwrap();
-    assert_eq!(store.read(&t, "nick/plans/a.md").unwrap().content, "plan a\n");
+    assert_eq!(store.read(&t, "quinn/plans/a.md").unwrap().content, "plan a\n");
 }
 
 #[test]
@@ -139,9 +139,9 @@ fn shared_path_stays_read_only_for_a_full_token() {
     let (store, cfg) = fixture("write");
     for b in [T_EXACT, T_ROOT] {
         let t = principal(&cfg, &store, b).unwrap();
-        assert!(store.write(&t, "nick/plans/a.md", "x", false, None).is_err());
-        assert!(store.write(&t, "nick/plans/new.md", "x", false, None).is_err());
-        assert!(store.delete(&t, "nick/plans/a.md").is_err());
+        assert!(store.write(&t, "quinn/plans/a.md", "x", false, None).is_err());
+        assert!(store.write(&t, "quinn/plans/new.md", "x", false, None).is_err());
+        assert!(store.delete(&t, "quinn/plans/a.md").is_err());
     }
 }
 
@@ -149,7 +149,7 @@ fn shared_path_stays_read_only_for_a_full_token() {
 fn token_of_another_user_cannot_see_them() {
     let (store, cfg) = fixture("other");
     let t = principal(&cfg, &store, T_BOB).unwrap();
-    assert!(store.read(&t, "nick/plans/a.md").is_err());
+    assert!(store.read(&t, "quinn/plans/a.md").is_err());
 }
 
 #[test]
@@ -157,6 +157,6 @@ fn disabled_user_token_sees_nothing() {
     let (store, cfg) = fixture("disabled");
     match principal(&cfg, &store, T_DIS) {
         None => {}
-        Some(t) => assert!(store.read(&t, "nick/plans/a.md").is_err()),
+        Some(t) => assert!(store.read(&t, "quinn/plans/a.md").is_err()),
     }
 }

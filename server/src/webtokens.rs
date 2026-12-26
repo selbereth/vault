@@ -154,7 +154,7 @@ pub fn section_html(cfg: &Config, user: &str, csrf: &str) -> String {
         }
         let limit = format!(
             "<fieldset><legend>Limit to (optional)</legend><p class=\"muted\">Leave everything empty for everything you have. Tick folders, or type narrower ones below, to make the token narrower.</p>{boxes}\
-<label>Other folders (one per line, e.g. sam/projects/demo)<textarea name=\"more_folders\" rows=\"3\" spellcheck=\"false\" placeholder=\"sam/projects/demo\"></textarea></label></fieldset>"
+<label>Other folders (one per line, e.g. morgan/projects/demo)<textarea name=\"more_folders\" rows=\"3\" spellcheck=\"false\" placeholder=\"morgan/projects/demo\"></textarea></label></fieldset>"
         );
         let mut opts = String::new();
         for (v, text, _) in EXPIRY_OPTIONS {

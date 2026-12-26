@@ -320,7 +320,7 @@ pub fn tool_defs() -> Value {
 /// The tools every token sees.
 pub fn user_tool_defs() -> Value {
     let path = "Note path relative to the notes root, e.g. projects/plan.md. '.md' is added if missing. 'identifier' is accepted as an alias.";
-    json!([
+    let mut v = json!([
         tool(
             "list",
             "List notes and subfolders in a folder you can read. Files carry last_edited_by (the server's record of who last wrote or moved them) when known. Only folders covered by your grants appear. Omit folder for the root.",
@@ -539,7 +539,12 @@ pub fn user_tool_defs() -> Value {
             json!({ "id": prop("Grant id pg_... or request id ar_...") }),
             &["id"]
         ),
-    ])
+    ]);
+    if let Some(a) = v.as_array_mut() {
+        a.extend(crate::hook_ops::tool_defs());
+        a.extend(crate::schema_ops::tool_defs());
+    }
+    v
 }
 
 fn admin_tool_defs() -> Value {

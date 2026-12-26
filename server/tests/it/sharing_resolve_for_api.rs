@@ -17,16 +17,16 @@ fn fixture(name: &str) -> (std::path::PathBuf, Store, Config) {
     fs::create_dir_all(dir.join("notes")).unwrap();
     let cfg = r#"
 [[users]]
-name = "sam"
+name = "morgan"
 role = "admin"
 grants = [{ folder = "", access = "readwrite" }]
 
 [[users]]
-name = "nick"
-grants = [{ folder = "nick", access = "readwrite" }]
+name = "quinn"
+grants = [{ folder = "quinn", access = "readwrite" }]
 "#;
     fs::write(dir.join("vault.toml"), cfg).unwrap();
-    seed(&dir, "nick/x.md", "needle\n");
+    seed(&dir, "quinn/x.md", "needle\n");
     let store = Store::open(&dir).unwrap();
     let c = Config::load(&dir.join("vault.toml")).unwrap();
     (dir, store, c)
@@ -41,8 +41,8 @@ fn calls(path_key: &str, p: &str) -> Vec<(&'static str, Value)> {
         ("backlinks", json!({ "path": p })),
         ("write", json!({ "path": p, "content": "w" })),
         ("edit", json!({ "path": p, "old": "a", "new": "b" })),
-        ("move", json!({ "path": p, "to": "sam/y.md" })),
-        ("move", json!({ "path": "sam/y.md", "to": p })),
+        ("move", json!({ "path": p, "to": "morgan/y.md" })),
+        ("move", json!({ "path": "morgan/y.md", "to": p })),
         ("delete", json!({ "path": p })),
         ("share_create", json!({ "path": p })),
         ("share", json!({ "path": p })),
@@ -53,9 +53,9 @@ fn calls(path_key: &str, p: &str) -> Vec<(&'static str, Value)> {
 #[test]
 fn no_api_op_forwards_a_local_user_path() {
     let (dir, store, cfg) = fixture("local");
-    let t = cfg.session_principal("sam").unwrap();
+    let t = cfg.session_principal("morgan").unwrap();
     let before = mounts::forwarded_calls(&dir);
-    for p in ["@nick/x.md", "@NICK/x.md", "@nick/", "@NICK/sub/z.md"] {
+    for p in ["@quinn/x.md", "@QUINN/x.md", "@quinn/", "@QUINN/sub/z.md"] {
         for (op, args) in calls("path", p) {
             let _ = api::dispatch(&store, &t, op, &api::parse_value(args).unwrap());
             assert_eq!(mounts::forwarded_calls(&dir), before, "{op} {p}");
@@ -66,7 +66,7 @@ fn no_api_op_forwards_a_local_user_path() {
 #[test]
 fn a_peer_alias_still_reaches_the_peer_layer() {
     let (_dir, store, cfg) = fixture("peer");
-    let t = cfg.session_principal("sam").unwrap();
+    let t = cfg.session_principal("morgan").unwrap();
     // the local-owner branch would answer "needle"; a peer alias must not be served locally
     let r = api::dispatch(&store, &t, "read", &api::parse_value(json!({ "path": "@bob/x.md" })).unwrap());
     assert!(r.is_err(), "{r:?}");

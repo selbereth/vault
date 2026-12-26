@@ -65,6 +65,12 @@ pub struct Args {
     pub fm: Option<Value>,
     /// `find`: include each note's frontmatter.
     pub with_frontmatter: Option<bool>,
+    /// Change hooks: the hook to save (`set_hook`), see `hook_ops`.
+    pub hook: Option<Value>,
+    /// Change hooks: the hook's name (`remove_hook`, `test_hook`).
+    pub name: Option<String>,
+    /// Note rules: the rule to save (`set_note_schema`), see `schema_ops`.
+    pub schema: Option<Value>,
 }
 
 /// Parse an HTTP body. An empty body means no arguments.
@@ -95,6 +101,12 @@ pub fn dispatch(store: &Store, token: &Token, op: &str, a: &Args) -> Result<Valu
     // the share ops and every peer hook below. Nothing here is ever forwarded.
     if let Some(r) = local_owner_op(store, token, op, a) {
         return r;
+    }
+    if crate::hook_ops::TOOLS.contains(&op) {
+        return crate::hook_ops::dispatch(store, token, op, a);
+    }
+    if crate::schema_ops::TOOLS.contains(&op) {
+        return crate::schema_ops::dispatch(store, token, op, a);
     }
     if matches!(op, "share_with" | "list_shares" | "revoke_share" | "shared_with_me") {
         return user_share_op(store, token, op, a);
@@ -452,7 +464,7 @@ fn share_op(store: &Store, token: &Token, op: &str, a: &Args) -> Result<Value> {
 }
 
 /// Tool names exposed over MCP. Each is also a valid `/api/<op>` name.
-pub const OPS: [&str; 13] = [
+pub const OPS: [&str; 20] = [
     "list",
     "find",
     "read",
@@ -466,6 +478,13 @@ pub const OPS: [&str; 13] = [
     "share_create",
     "share_revoke",
     "share_list",
+    "list_hooks",
+    "set_hook",
+    "remove_hook",
+    "test_hook",
+    "list_note_schemas",
+    "set_note_schema",
+    "remove_note_schema",
 ];
 
 /// Operations that change data or links, plus every share operation. They go to the audit log,

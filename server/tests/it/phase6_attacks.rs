@@ -401,7 +401,8 @@ async fn a14_share_cap_generic_errors_and_encoded_urls() {
     let e = vault::share::create(&state.store, &tok, "projects/a.md", None, false).unwrap_err();
     assert_eq!(e.code(), "too_large");
     // A corrupt shares file gives a generic error, no TOML text.
-    let sp = dir.join("shares.toml");
+    let sp = dir.join("shares").join(format!("{}.toml", tok.user));
+    std::fs::create_dir_all(sp.parent().unwrap()).unwrap();
     std::fs::write(&sp, "[[shares]]\nid = \"SECRET-TOML-TEXT\nbroken = = =\n").unwrap();
     let e = vault::share::list(&state.store, &tok).unwrap_err();
     assert!(!e.message.contains("SECRET-TOML-TEXT") && !e.message.contains("="), "{}", e.message);

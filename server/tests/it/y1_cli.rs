@@ -84,9 +84,9 @@ fn init_without_options_gives_a_valid_default_and_the_server_starts_from_it() {
     let cfg = vault::config::Config::load(&dir.join("vault.toml")).unwrap();
     assert!(cfg.peer_host.is_none() && cfg.bind.is_none());
     // The next-step commands work on it.
-    let (ok, _, err) = cli(&["add-user", "sam", "--admin", "--data", d(&dir)], Some("a-long-password\n"));
+    let (ok, _, err) = cli(&["add-user", "morgan", "--admin", "--data", d(&dir)], Some("a-long-password\n"));
     assert!(ok, "{err}");
-    let (ok, out, err) = cli(&["grant", "add", "--user", "sam", "--folder", "/", "--access", "readwrite", "--as", "sam", "--data", d(&dir)], None);
+    let (ok, out, err) = cli(&["grant", "add", "--user", "morgan", "--folder", "/", "--access", "readwrite", "--as", "morgan", "--data", d(&dir)], None);
     assert!(ok, "{err}");
     assert!(out.contains("whole tree"), "{out}");
 }

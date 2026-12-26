@@ -21,8 +21,8 @@ fn narrowed_token_of_a_user_with_no_grants_sees_no_shares() {
         format!(
             r#"
 [[users]]
-name = "nick"
-grants = [{{ folder = "nick", access = "readwrite" }}]
+name = "quinn"
+grants = [{{ folder = "quinn", access = "readwrite" }}]
 
 [[users]]
 name = "ann"
@@ -38,14 +38,14 @@ grants = [{{ folder = "ann/docs", access = "read" }}]
         ),
     )
     .unwrap();
-    seed(&dir, "nick/plans/a.md", "plan a\n");
+    seed(&dir, "quinn/plans/a.md", "plan a\n");
     let store = Store::open(&dir).unwrap();
     let mut s = UserShares::load(&dir).unwrap();
-    s.add("nick", "nick/plans", "ann", Access::Read, 10).unwrap();
+    s.add("quinn", "quinn/plans", "ann", Access::Read, 10).unwrap();
     s.save(&dir).unwrap();
     let cfg = Config::load(&dir.join("vault.toml")).unwrap();
     let t = cfg.authenticate(T_NARROW).expect("token works");
     assert!(store.shares_for_principal(&cfg, &t, NOW).is_empty());
     let t = store.with_shares(&cfg, &t, NOW).unwrap();
-    assert!(store.read(&t, "nick/plans/a.md").is_err());
+    assert!(store.read(&t, "quinn/plans/a.md").is_err());
 }

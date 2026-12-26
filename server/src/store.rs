@@ -1625,6 +1625,10 @@ impl Store {
         if self.is_symlink(&to_rel) {
             return Err(VaultError::bad_request("destination is a symlink"));
         }
+        // A note moved into a home with the owner's rules must already meet them. Checked before
+        // any overwritten note goes to trash.
+        let moving = read_capped(self.limits().max_note_bytes, &src, &from_rel)?;
+        status::check_move_in(&self.data_dir, &to_rel, &moving, &token.user)?;
         let overwritten = dst.is_file();
         if overwritten {
             if !overwrite {

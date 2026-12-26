@@ -31,7 +31,7 @@ const USAGE: &str = "usage:
   vault hash-token                              (token on stdin, min 32 chars, prints sha256)
   Once any admin user exists, user/grant commands need --as <admin>. There is no web admin.
   vault peer ...                                (federation)
-  vault hook list | test NAME --data DIR        (change hooks in hooks.toml; docs/HOOKS.md)
+  vault hook list | test NAME --data DIR        (change hooks in hooks/<user>.toml; docs/HOOKS.md)
   vault new-token                               (prints a fresh token and its sha256)";
 
 #[tokio::main]
@@ -578,7 +578,7 @@ fn cmd_user(cfg: &mut Config, o: &Opts, data: &Path) -> Result<String, String> {
     }
 }
 
-/// `vault hook list|test NAME --data DIR`: check `hooks.toml`, or send one made-up change so
+/// `vault hook list|test NAME --data DIR`: list the users' hook files, or send one made-up change so
 /// the receiving end can be tried without touching a note.
 async fn hook_cmd(args: &[String]) -> i32 {
     let opts = match parse_opts(args) {
@@ -608,17 +608,20 @@ async fn hook_cmd(args: &[String]) -> i32 {
             0
         }
         ["test", name] => {
-            let Some(hook) = hooks.iter().find(|h| h.name == *name) else {
-                eprintln!("no hook '{name}'");
-                return 1;
+            let found: Vec<&vault::hooks::Hook> = hooks.iter().filter(|h| h.name == *name).collect();
+            let hook = match found.as_slice() {
+                [] => {
+                    eprintln!("no hook '{name}'");
+                    return 1;
+                }
+                [one] => *one,
+                _ => {
+                    eprintln!("more than one hook named '{name}'; they belong to different users: {}", found.iter().map(|h| h.owner.as_str()).collect::<Vec<_>>().join(", "));
+                    return 1;
+                }
             };
-            let sample = vault::hooks::Seen {
-                kind: vault::hooks::Kind::Created,
-                path: format!("{}/hook-test.md", hook.folders[0].trim_matches('/')).trim_start_matches('/').to_string(),
-                from: None,
-                actor: "hook-test".to_string(),
-            };
-            match vault::hooks::deliver(&data, hook, &[sample]).await {
+            let sample = vault::hooks::make_seen_sample(hook);
+            match vault::hooks::deliver(hook, &[sample]).await {
                 Ok(status) => {
                     println!("sent, HTTP {status}");
                     0
@@ -681,6 +684,24 @@ async fn serve(args: &[String]) -> i32 {
             return 1;
         }
     };
+    // Old single-file access settings are split into the per-user files once; until then every
+    // user's policy is unreadable (fail closed).
+    match vault::access::settings::migrate(&data) {
+        Ok(0) => {}
+        Ok(n) => println!("access settings: {n} user policies split into per-user files"),
+        Err(e) => eprintln!("vault: access settings migration stopped: {e}"),
+    }
+    // Public share links and owner shares: one file per user, split once from the old files.
+    match vault::share::migrate(&data) {
+        Ok(0) => {}
+        Ok(n) => println!("share links: {n} moved into per-user files"),
+        Err(e) => eprintln!("vault: share link migration stopped: {e}"),
+    }
+    match vault::user_shares::migrate(&data) {
+        Ok(0) => {}
+        Ok(n) => println!("user shares: {n} moved into per-user files"),
+        Err(e) => eprintln!("vault: user share migration stopped: {e}"),
+    }
     let listener = match tokio::net::TcpListener::bind(&bind).await {
         Ok(l) => l,
         Err(e) => {

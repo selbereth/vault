@@ -19,8 +19,8 @@ fn toml(ann_grants: &str, ann_status: &str) -> String {
     format!(
         r#"
 [[users]]
-name = "nick"
-grants = [{{ folder = "nick", access = "readwrite" }}]
+name = "quinn"
+grants = [{{ folder = "quinn", access = "readwrite" }}]
 
 [[users]]
 name = "ann"
@@ -65,7 +65,7 @@ fn fixture(name: &str) -> (Store, std::path::PathBuf) {
     seed(&dir, "pub/p.md", "pub\n");
     seed(&dir, "bob/b.md", "bob\n");
     seed(&dir, "extra/e.md", "extra\n");
-    seed(&dir, "nick/plans/a.md", "plan a\n");
+    seed(&dir, "quinn/plans/a.md", "plan a\n");
     (Store::open(&dir).unwrap(), dir)
 }
 
@@ -95,7 +95,7 @@ fn no_grants_token_cannot_reach_other_homes() {
     let cfg = load(&dir);
     let t = principal(&cfg, &store, T_FULL).unwrap();
     assert!(store.read(&t, "bob/b.md").is_err());
-    assert!(store.read(&t, "nick/plans/a.md").is_err());
+    assert!(store.read(&t, "quinn/plans/a.md").is_err());
 }
 
 #[test]
@@ -151,15 +151,15 @@ fn narrowed_token_is_unchanged() {
 fn no_grants_token_sees_shares_narrowed_token_does_not() {
     let (store, dir) = fixture("shares");
     let mut s = UserShares::load(&dir).unwrap();
-    s.add("nick", "nick/plans", "ann", Access::Read, 10).unwrap();
+    s.add("quinn", "quinn/plans", "ann", Access::Read, 10).unwrap();
     s.save(&dir).unwrap();
     let cfg = load(&dir);
     let t = principal(&cfg, &store, T_FULL).unwrap();
-    assert_eq!(store.read(&t, "nick/plans/a.md").unwrap().content, "plan a\n");
+    assert_eq!(store.read(&t, "quinn/plans/a.md").unwrap().content, "plan a\n");
     let n = principal(&cfg, &store, T_NARROW).unwrap();
-    assert!(store.read(&n, "nick/plans/a.md").is_err());
+    assert!(store.read(&n, "quinn/plans/a.md").is_err());
     let b = principal(&cfg, &store, T_BOB).unwrap();
-    assert!(store.read(&b, "nick/plans/a.md").is_err());
+    assert!(store.read(&b, "quinn/plans/a.md").is_err());
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn issue_token_without_grants_is_full_and_only_for_oneself() {
     assert!(store.read(&t, "bob/b.md").is_err());
     // An admin cannot mint a home-reaching (inheriting) token for someone else.
     let mut cfg = load(&dir);
-    let r = users_admin::issue_token_by(&mut cfg, Some("nick"), "ann", "theirs", vec![], None, false, NOW);
+    let r = users_admin::issue_token_by(&mut cfg, Some("quinn"), "ann", "theirs", vec![], None, false, NOW);
     assert!(r.is_err());
     // Explicit narrowing is still checked against the user.
     let r = users_admin::issue_token_by(

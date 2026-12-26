@@ -297,12 +297,12 @@ fn replay_entries_live_until_expires_plus_30() {
 fn step7_foreign_acting_user_host_after_a_valid_signature_is_forbidden() {
     let k = id(1);
     let reg = registry_with(BRO, &k, true);
-    let m = request(&k, BRO, PATH, BODY, Some("sam@me.example"), T0, "n1");
+    let m = request(&k, BRO, PATH, BODY, Some("morgan@me.example"), T0, "n1");
     let e = expect_err(v().verify(&reg, &m, BODY, T0, true), Kind::Forbidden);
     assert_eq!(reason(&e), "acting_user_foreign_host");
     assert_eq!(e.peer.as_deref(), Some(BRO));
     // A suffix trick does not pass either.
-    let m = request(&k, BRO, PATH, BODY, Some("sam@evil.bob.example"), T0, "n2");
+    let m = request(&k, BRO, PATH, BODY, Some("morgan@evil.bob.example"), T0, "n2");
     assert_eq!(reason(&expect_err(v().verify(&reg, &m, BODY, T0, true), Kind::Forbidden)), "acting_user_foreign_host");
 }
 
@@ -311,7 +311,7 @@ fn step7_runs_after_replay_so_a_resent_foreign_request_is_replayed() {
     let k = id(1);
     let reg = registry_with(BRO, &k, true);
     let verifier = v();
-    let m = request(&k, BRO, PATH, BODY, Some("sam@me.example"), T0, "n1");
+    let m = request(&k, BRO, PATH, BODY, Some("morgan@me.example"), T0, "n1");
     expect_err(verifier.verify(&reg, &m, BODY, T0, true), Kind::Forbidden);
     expect_err(verifier.verify(&reg, &m, BODY, T0, true), Kind::Replayed);
 }

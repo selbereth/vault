@@ -41,7 +41,7 @@ use axum::{
     Extension, Json, Router,
 };
 use ed25519_dalek::VerifyingKey;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
@@ -158,11 +158,11 @@ pub fn routes() -> Router<Arc<AppState>> {
         .merge(super::offers::routes())
 }
 
-// ---- per-user policy (`<data>/access/policy.toml`, edited at /account/access by B5) ------------
+// ---- per-user policy (`<data>/access/policy/<user>.toml`, see `settings`) ------------
 
 /// One user's rules for incoming requests (ACCESS-REQUESTS.md 6.1). Absent: accept everything
 /// that passed the server-wide checks.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserPolicy {
     pub accept_requests: bool,
@@ -191,23 +191,10 @@ impl UserPolicy {
     }
 }
 
-/// The policy of `user`. A missing file or a missing section is the default; a damaged file is
+/// The policy of `user` (`settings::load_policy`). A missing file is the default; a damaged file is
 /// an error (callers treat it as "do not deliver").
 pub fn load_policy(data_dir: &Path, user: &str) -> Result<UserPolicy> {
-    let path = data_dir.join("access").join("policy.toml");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(UserPolicy::default()),
-        Err(e) => {
-            eprintln!("vault: access policy {}: {e}", path.display());
-            return Err(VaultError::internal("storage error"));
-        }
-    };
-    let mut all: HashMap<String, UserPolicy> = toml::from_str(&text).map_err(|e| {
-        eprintln!("vault: access policy {}: {e}", path.display());
-        VaultError::internal("storage error")
-    })?;
-    Ok(all.remove(user).unwrap_or_default())
+    super::settings::load_policy(data_dir, user)
 }
 
 // ---- wire bodies -------------------------------------------------------------------------------

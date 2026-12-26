@@ -29,7 +29,7 @@ fn fixture(name: &str) -> (std::path::PathBuf, Store, Config) {
 host = "me.example"
 
 [[users]]
-name = "sam"
+name = "morgan"
 role = "admin"
 grants = [{{ folder = "", access = "readwrite" }}]
 
@@ -38,8 +38,8 @@ name = "ann"
 grants = [{{ folder = "", access = "readwrite" }}]
 
 [[users]]
-name = "nick"
-grants = [{{ folder = "nick", access = "readwrite" }}]
+name = "quinn"
+grants = [{{ folder = "quinn", access = "readwrite" }}]
 
 [[users]]
 name = "gone"
@@ -59,7 +59,7 @@ grants = [{{ folder = "", access = "readwrite" }}]
         a = hash_token(ANN),
     );
     fs::write(dir.join("vault.toml"), cfg).unwrap();
-    seed(&dir, "nick/plans/a.md", "plan\n");
+    seed(&dir, "quinn/plans/a.md", "plan\n");
     seed(&dir, "gone/g.md", "g\n");
     seed(&dir, "ann/own.md", "own\n");
     // A revoked peer needs no network call to be listed.
@@ -91,15 +91,15 @@ fn mount_names(store: &Store, t: &Token) -> Vec<String> {
 #[test]
 fn root_list_shows_local_owner_and_peer_mounts_together() {
     let (dir, store, cfg) = fixture("both");
-    share(&dir, "nick", "nick/plans", "ann");
+    share(&dir, "quinn", "quinn/plans", "ann");
     let rows = mounts::mount_listing(&store, &ann(&cfg)).unwrap();
     let names: Vec<_> = rows.iter().map(|r| r["mount"].as_str().unwrap().to_string()).collect();
-    assert_eq!(names, vec!["@bob/", "@nick/"], "{rows:?}");
+    assert_eq!(names, vec!["@bob/", "@quinn/"], "{rows:?}");
     let local = &rows[1];
     assert_eq!(local["kind"], "local");
-    assert_eq!(local["alias"], "nick");
+    assert_eq!(local["alias"], "quinn");
     assert_eq!(local["status"], "active");
-    assert_eq!(local["granted"][0]["path"], "@nick/plans");
+    assert_eq!(local["granted"][0]["path"], "@quinn/plans");
     assert_eq!(local["granted"][0]["access"], "read");
     assert!(rows[0].get("kind").is_none(), "peer rows keep their shape");
 }
@@ -107,18 +107,18 @@ fn root_list_shows_local_owner_and_peer_mounts_together() {
 #[test]
 fn one_entry_per_owner_even_with_two_shares() {
     let (dir, store, cfg) = fixture("one");
-    share(&dir, "nick", "nick/plans", "ann");
-    share(&dir, "nick", "nick/plans/a.md", "ann");
-    let n = mount_names(&store, &ann(&cfg)).iter().filter(|m| *m == "@nick/").count();
+    share(&dir, "quinn", "quinn/plans", "ann");
+    share(&dir, "quinn", "quinn/plans/a.md", "ann");
+    let n = mount_names(&store, &ann(&cfg)).iter().filter(|m| *m == "@quinn/").count();
     assert_eq!(n, 1);
 }
 
 #[test]
 fn revoked_share_owner_not_listed() {
     let (dir, store, cfg) = fixture("revoked");
-    let id = share(&dir, "nick", "nick/plans", "ann");
+    let id = share(&dir, "quinn", "quinn/plans", "ann");
     let mut t = UserShares::load(&dir).unwrap();
-    assert!(t.revoke(&id, "nick", 20));
+    assert!(t.revoke(&id, "quinn", 20));
     t.save(&dir).unwrap();
     assert_eq!(mount_names(&store, &ann(&cfg)), vec!["@bob/"]);
 }
@@ -128,7 +128,7 @@ fn disabled_owner_and_own_shares_not_listed() {
     let (dir, store, cfg) = fixture("disabled");
     share(&dir, "gone", "gone", "ann");
     share(&dir, "ann", "ann/own.md", "ann");
-    share(&dir, "nick", "nick/plans", "sam");
+    share(&dir, "quinn", "quinn/plans", "morgan");
     assert_eq!(mount_names(&store, &ann(&cfg)), vec!["@bob/"]);
 }
 
@@ -154,7 +154,7 @@ fn local_user_name_beats_peer_alias() {
     assert!(mounts::resolve("@old/x.md").is_some());
     assert!(mounts::resolve_for(&store, "@old/x.md").is_none());
     assert!(mounts::resolve_for(&store, "@OLD/x.md").is_none());
-    assert!(mounts::resolve_for(&store, "@nick/x.md").is_none());
+    assert!(mounts::resolve_for(&store, "@quinn/x.md").is_none());
     // A non-user alias still resolves to a peer mount.
     assert_eq!(mounts::resolve_for(&store, "@bob/x.md").unwrap().alias, "bob");
     // The colliding peer is not listed as a mount of the caller.
@@ -166,9 +166,9 @@ fn local_user_name_beats_peer_alias() {
 fn alias_uniqueness_is_case_insensitive() {
     let reg = Registry::default();
     let mut book = UserAliases::default();
-    let users = vec!["SAM".to_string()];
-    let a = book.assign(&reg, &users, "ann", "p1.example", "sam").unwrap();
-    assert_eq!(a, "sam-2", "alias equal to a local user in other case is not free");
-    let err = book.rename(&reg, &users, "ann", "p1.example", "sam");
+    let users = vec!["MORGAN".to_string()];
+    let a = book.assign(&reg, &users, "ann", "p1.example", "morgan").unwrap();
+    assert_eq!(a, "morgan-2", "alias equal to a local user in other case is not free");
+    let err = book.rename(&reg, &users, "ann", "p1.example", "morgan");
     assert!(err.is_err());
 }

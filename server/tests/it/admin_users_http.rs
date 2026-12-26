@@ -11,7 +11,7 @@ use vault::{
     invites::InviteStore,
 };
 
-const ADMIN: &str = "sam-admin-token-full-scope";
+const ADMIN: &str = "morgan-admin-token-full-scope";
 const ALICE_ROOT: &str = "alice-user-role-root-token";
 const EVE_NARROW: &str = "eve-admin-narrow-token";
 const CARL: &str = "carl-admin-token-full";
@@ -28,7 +28,7 @@ fn fixture(name: &str) -> (std::path::PathBuf, Router) {
         r#"trust_proxy = ["127.0.0.1"]
 
 [[users]]
-name = "sam"
+name = "morgan"
 role = "admin"
 password_hash = "{h}"
 grants = {root}
@@ -51,8 +51,8 @@ password_hash = "{h}"
 grants = {root}
 
 [[tokens]]
-label = "sam-admin"
-user = "sam"
+label = "morgan-admin"
+user = "morgan"
 sha256 = "{a}"
 grants = {root}
 
@@ -184,35 +184,35 @@ async fn a_disabled_admin_token_stops_working() {
 #[tokio::test]
 async fn create_list_get_and_validation() {
     let (dir, app) = fixture("create");
-    let r = adm(&app, "POST", "/v1/admin/users", json!({ "name": "nick", "display_name": "Bob N", "quota_mb": 50, "grants": [{ "folder": "shared", "access": "read", "delegate": true }] })).await;
+    let r = adm(&app, "POST", "/v1/admin/users", json!({ "name": "quinn", "display_name": "Bob N", "quota_mb": 50, "grants": [{ "folder": "shared", "access": "read", "delegate": true }] })).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.raw.body);
     let link = r.v["link"].as_str().unwrap();
     assert!(link.starts_with("http://vault.test/invite/inv_"), "{link}");
     assert_eq!(r.v["secret_already_shown"], false);
     assert_eq!(r.v["kind"], "set-password");
-    assert_eq!(r.v["user"]["name"], "nick");
+    assert_eq!(r.v["user"]["name"], "quinn");
     assert_eq!(r.v["user"]["has_password"], false);
     assert!(!r.raw.body.contains("password_hash") && !r.raw.body.contains("secret_sha256"));
     // Default deny plus the home folder; grants as given.
     let grants = r.v["user"]["grants"].as_array().unwrap();
     assert!(grants.iter().any(|g| g["folder"] == "shared" && g["access"] == "read" && g["delegate"] == true));
-    assert!(grants.iter().any(|g| g["folder"] == "nick" && g["access"] == "readwrite"));
-    assert!(fs::read_to_string(dir.join("vault.toml")).unwrap().contains("nick"));
+    assert!(grants.iter().any(|g| g["folder"] == "quinn" && g["access"] == "readwrite"));
+    assert!(fs::read_to_string(dir.join("vault.toml")).unwrap().contains("quinn"));
 
     let l = adm(&app, "GET", "/v1/admin/users", Value::Null).await;
-    let nick = l.v["users"].as_array().unwrap().iter().find(|u| u["name"] == "nick").unwrap().clone();
-    assert_eq!((nick["role"].as_str(), nick["status"].as_str(), nick["open_invites"].as_u64()), (Some("user"), Some("active"), Some(1)));
+    let quinn = l.v["users"].as_array().unwrap().iter().find(|u| u["name"] == "quinn").unwrap().clone();
+    assert_eq!((quinn["role"].as_str(), quinn["status"].as_str(), quinn["open_invites"].as_u64()), (Some("user"), Some("active"), Some(1)));
     assert_eq!(adm(&app, "GET", "/v1/admin/users?role=admin", Value::Null).await.v["users"].as_array().unwrap().len(), 3);
     assert_eq!(adm(&app, "GET", "/v1/admin/users?status=disabled", Value::Null).await.v["users"].as_array().unwrap().len(), 0);
-    let d = adm(&app, "GET", "/v1/admin/users/nick", Value::Null).await;
+    let d = adm(&app, "GET", "/v1/admin/users/quinn", Value::Null).await;
     assert_eq!(d.v["display_name"], "Bob N");
     assert_eq!(d.v["quota_mb"], 50);
-    assert_eq!(d.v["created_by"], "sam");
+    assert_eq!(d.v["created_by"], "morgan");
     assert_eq!(d.v["invites"].as_array().unwrap().len(), 1);
     assert!(!d.raw.body.contains("inv_") || d.v["invites"][0]["id"].as_str().unwrap().starts_with("inv_"));
     assert!(!d.raw.body.contains(&token_of(link)), "no secret in a later read");
 
-    let dup = adm(&app, "POST", "/v1/admin/users", json!({ "name": "nick" })).await;
+    let dup = adm(&app, "POST", "/v1/admin/users", json!({ "name": "quinn" })).await;
     assert_eq!(dup.status, StatusCode::CONFLICT);
     assert_eq!(dup.v["error"]["details"]["reason"], "user_exists");
     for bad in [json!({ "name": "Bad Name" }), json!({ "name": "vault" }), json!({ "name": "bulk" }), json!({ "name": "audit" }), json!({}), json!({ "name": "zed", "role": "king" }), json!({ "name": "zed", "surprise": 1 }), json!({ "name": "zed", "grants": [{ "folder": "../x", "access": "read" }] }), json!({ "name": "zed", "grants": [{ "folder": "", "access": "read" }] }), json!({ "name": "zed", "invite_ttl_hours": 0 })] {
@@ -232,7 +232,7 @@ async fn create_list_get_and_validation() {
 #[tokio::test]
 async fn invite_sets_a_password_once_and_every_bad_link_looks_the_same() {
     let (dir, app) = fixture("invite");
-    let made = adm(&app, "POST", "/v1/admin/users", json!({ "name": "nick" })).await;
+    let made = adm(&app, "POST", "/v1/admin/users", json!({ "name": "quinn" })).await;
     let token = token_of(made.v["link"].as_str().unwrap());
 
     // A garbage link, for comparison of every later refusal.
@@ -241,7 +241,7 @@ async fn invite_sets_a_password_once_and_every_bad_link_looks_the_same() {
 
     let page = invite_get(&app, &token, "10.41.0.2").await;
     assert_eq!(page.status, StatusCode::OK);
-    assert!(page.body.contains("nick") && page.body.contains("name=\"csrf\"") && page.body.contains("vault.test"));
+    assert!(page.body.contains("quinn") && page.body.contains("name=\"csrf\"") && page.body.contains("vault.test"));
     assert!(page.set_cookies().iter().any(|c| c.starts_with("vault_csrf=") && c.contains("SameSite=Strict")));
     assert_eq!(page.header("cache-control"), "no-store");
     assert_eq!(page.header("referrer-policy"), "same-origin");
@@ -266,7 +266,7 @@ async fn invite_sets_a_password_once_and_every_bad_link_looks_the_same() {
     assert!(ok.body.contains("/login"));
     assert!(session_pair(&ok).is_none(), "no session is started");
     // The new password logs in.
-    let _ = login(&app, "nick", PW2, "10.41.0.6").await;
+    let _ = login(&app, "quinn", PW2, "10.41.0.6").await;
     assert!(fs::read_to_string(dir.join("vault.toml")).unwrap().contains("$argon2id$"));
     assert!(!fs::read_to_string(dir.join("vault.toml")).unwrap().contains(PW2));
 
@@ -278,7 +278,7 @@ async fn invite_sets_a_password_once_and_every_bad_link_looks_the_same() {
         assert_eq!(r.body, garbage.body, "used link must look like a garbage link");
     }
     // The first password still works, the second was never set.
-    assert_eq!(send(&app, "POST", "/login", &form_headers(vec![("x-forwarded-for", "10.41.0.9".into())]), &format!("username=nick&password=another-new-password&csrf={CSRF}&next=/view/")).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(send(&app, "POST", "/login", &form_headers(vec![("x-forwarded-for", "10.41.0.9".into())]), &format!("username=quinn&password=another-new-password&csrf={CSRF}&next=/view/")).await.status, StatusCode::UNAUTHORIZED);
 
     // The log has the id and the result, never the secret or a password.
     let log = audit_log(&dir);
@@ -329,7 +329,7 @@ async fn expired_and_revoked_invites_give_the_same_410() {
 #[tokio::test]
 async fn invite_form_tries_and_addresses_are_limited() {
     let (_dir, app) = fixture("redeem-limits");
-    let made = adm(&app, "POST", "/v1/admin/users", json!({ "name": "nick" })).await;
+    let made = adm(&app, "POST", "/v1/admin/users", json!({ "name": "quinn" })).await;
     let token = token_of(made.v["link"].as_str().unwrap());
     // Five wrong forms on one invite, then even a right form waits (429), whatever the address.
     for i in 0..5 {
@@ -376,11 +376,11 @@ async fn reset_invite_changes_the_password_and_can_revoke_tokens() {
     assert_eq!(send(&app, "GET", "/view/", &[cookie_header(&old_session)], "").await.status, StatusCode::SEE_OTHER, "old session ended by the new hash");
     let _ = login(&app, "alice", PW2, "10.44.0.3").await;
     // revoke_tokens only fits a reset; a bad kind is refused; the list shows state, never a secret.
-    assert_eq!(adm(&app, "POST", "/v1/admin/users/nick/invites", json!({})).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(adm(&app, "POST", "/v1/admin/users/quinn/invites", json!({})).await.status, StatusCode::NOT_FOUND);
     let l = adm(&app, "GET", "/v1/admin/users/alice/invites", Value::Null).await;
     assert_eq!(l.v["invites"][0]["state"], "used");
     assert!(!l.raw.body.contains(&t) && !l.raw.body.contains("secret"));
-    assert_eq!(adm(&app, "POST", "/v1/admin/users/sam/invites", json!({ "kind": "bogus" })).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(adm(&app, "POST", "/v1/admin/users/morgan/invites", json!({ "kind": "bogus" })).await.status, StatusCode::BAD_REQUEST);
 }
 
 // ---- idempotency --------------------------------------------------------------------------------
@@ -389,7 +389,7 @@ async fn reset_invite_changes_the_password_and_can_revoke_tokens() {
 async fn idempotent_replay_returns_the_same_result_without_secrets() {
     let (dir, app) = fixture("idem");
     let key = ("idempotency-key", "key-1111-2222-3333-4444-555555555555");
-    let body = json!({ "name": "nick" }).to_string();
+    let body = json!({ "name": "quinn" }).to_string();
     let first = call(&app, Some(ADMIN), "POST", "/v1/admin/users", &body, &[key]).await;
     assert_eq!(first.status, StatusCode::CREATED);
     assert!(first.v["link"].is_string());
@@ -401,7 +401,7 @@ async fn idempotent_replay_returns_the_same_result_without_secrets() {
     assert_eq!(replay.v["secret_already_shown"], true);
     assert!(!replay.raw.body.contains(&token_of(first.v["link"].as_str().unwrap())));
     // Nothing was done twice.
-    assert_eq!(adm(&app, "GET", "/v1/admin/users/nick", Value::Null).await.v["invites"].as_array().unwrap().len(), 1);
+    assert_eq!(adm(&app, "GET", "/v1/admin/users/quinn", Value::Null).await.v["invites"].as_array().unwrap().len(), 1);
     // Same key, different request: refused, and without the key the duplicate is a plain conflict.
     let other = call(&app, Some(ADMIN), "POST", "/v1/admin/users", &json!({ "name": "other" }).to_string(), &[key]).await;
     assert_eq!(other.status, StatusCode::CONFLICT);
@@ -416,9 +416,9 @@ async fn idempotent_replay_returns_the_same_result_without_secrets() {
     // Tokens: the same.
     let tk = ("idempotency-key", "token-key-0001-abcdef");
     let tbody = json!({ "label": "ci" }).to_string();
-    let t1 = call(&app, Some(ADMIN), "POST", "/v1/admin/users/sam/tokens", &tbody, &[tk]).await;
+    let t1 = call(&app, Some(ADMIN), "POST", "/v1/admin/users/morgan/tokens", &tbody, &[tk]).await;
     assert_eq!(t1.status, StatusCode::CREATED, "{}", t1.raw.body);
-    let t2 = call(&app, Some(ADMIN), "POST", "/v1/admin/users/sam/tokens", &tbody, &[tk]).await;
+    let t2 = call(&app, Some(ADMIN), "POST", "/v1/admin/users/morgan/tokens", &tbody, &[tk]).await;
     assert!(t2.v["token"].is_null() && t2.v["secret_already_shown"] == true && t2.raw.header("idempotent-replay") == "true");
     // The store holds no secret.
     let store = fs::read_to_string(dir.join("admin-idempotency.json")).unwrap();
@@ -439,13 +439,13 @@ async fn bulk_dry_run_commit_and_all_or_nothing() {
     assert_eq!(adm(&app, "GET", "/v1/admin/users", Value::Null).await.v["users"].as_array().unwrap().len(), 4, "a dry run writes nothing");
 
     // One bad line: dry run reports it per line; a real run is refused and writes nothing.
-    let bad = format!("{text}dup\nsam\nWRONG NAME role=wat\n");
+    let bad = format!("{text}dup\nmorgan\nWRONG NAME role=wat\n");
     let dry_bad = adm(&app, "POST", "/v1/admin/users/bulk", json!({ "lines": bad, "dry_run": true })).await;
     assert_eq!(dry_bad.status, StatusCode::OK);
     assert_eq!(dry_bad.v["all_ok"], false);
     let errs: Vec<&Value> = dry_bad.v["lines"].as_array().unwrap().iter().filter(|l| l["ok"] == false).collect();
     assert_eq!(errs.len(), 2);
-    assert!(errs.iter().any(|l| l["name"] == "sam"));
+    assert!(errs.iter().any(|l| l["name"] == "morgan"));
     let real_bad = adm(&app, "POST", "/v1/admin/users/bulk", json!({ "lines": bad })).await;
     assert_eq!(real_bad.status, StatusCode::BAD_REQUEST);
     assert_eq!(adm(&app, "GET", "/v1/admin/users", Value::Null).await.v["users"].as_array().unwrap().len(), 4, "all or nothing");
@@ -504,20 +504,20 @@ async fn patch_role_status_and_the_last_admin_is_protected() {
     assert_eq!(adm(&app, "PATCH", "/v1/admin/users/eve", json!({ "role": "user" })).await.status, StatusCode::OK);
     assert_eq!(adm(&app, "PATCH", "/v1/admin/users/carl", json!({ "status": "disabled" })).await.status, StatusCode::OK);
     for (m, u, b) in [
-        ("PATCH", "/v1/admin/users/sam", json!({ "role": "user" })),
-        ("PATCH", "/v1/admin/users/sam", json!({ "status": "disabled" })),
+        ("PATCH", "/v1/admin/users/morgan", json!({ "role": "user" })),
+        ("PATCH", "/v1/admin/users/morgan", json!({ "status": "disabled" })),
     ] {
         let r = adm(&app, m, u, b.clone()).await;
         assert_eq!(r.status, StatusCode::CONFLICT, "{b}: {}", r.raw.body);
         assert_eq!(r.v["error"]["details"]["reason"], "last_admin");
     }
-    let r = adm(&app, "DELETE", "/v1/admin/users/sam?confirm_name=sam", Value::Null).await;
+    let r = adm(&app, "DELETE", "/v1/admin/users/morgan?confirm_name=morgan", Value::Null).await;
     assert_eq!(r.status, StatusCode::CONFLICT, "an active user is not deleted");
     // Still the admin.
-    assert_eq!(adm(&app, "GET", "/v1/admin/users/sam", Value::Null).await.v["role"], "admin");
-    // A disabled admin does not count: enabling carl makes sam demotable.
+    assert_eq!(adm(&app, "GET", "/v1/admin/users/morgan", Value::Null).await.v["role"], "admin");
+    // A disabled admin does not count: enabling carl makes morgan demotable.
     assert_eq!(adm(&app, "PATCH", "/v1/admin/users/carl", json!({ "status": "active" })).await.status, StatusCode::OK);
-    assert_eq!(adm(&app, "PATCH", "/v1/admin/users/sam", json!({ "role": "user" })).await.status, StatusCode::OK);
+    assert_eq!(adm(&app, "PATCH", "/v1/admin/users/morgan", json!({ "role": "user" })).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -558,23 +558,23 @@ async fn disable_ends_sessions_and_delete_needs_disabled_and_the_name() {
 #[tokio::test]
 async fn grants_add_change_remove() {
     let (_dir, app) = fixture("grants");
-    adm(&app, "POST", "/v1/admin/users", json!({ "name": "nick", "home_folder": false })).await;
-    let g = adm(&app, "GET", "/v1/admin/users/nick/grants", Value::Null).await;
+    adm(&app, "POST", "/v1/admin/users", json!({ "name": "quinn", "home_folder": false })).await;
+    let g = adm(&app, "GET", "/v1/admin/users/quinn/grants", Value::Null).await;
     assert_eq!(g.v["grants"].as_array().unwrap().len(), 0, "default deny");
-    let r = adm(&app, "POST", "/v1/admin/users/nick/grants", json!({ "folder": "projects/a", "access": "read" })).await;
+    let r = adm(&app, "POST", "/v1/admin/users/quinn/grants", json!({ "folder": "projects/a", "access": "read" })).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.raw.body);
     assert_eq!(r.v["grants"][0], json!({ "folder": "projects/a", "access": "read", "delegate": false }));
-    let r = adm(&app, "POST", "/v1/admin/users/nick/grants", json!({ "folder": "projects/a/", "access": "readwrite", "delegate": true })).await;
+    let r = adm(&app, "POST", "/v1/admin/users/quinn/grants", json!({ "folder": "projects/a/", "access": "readwrite", "delegate": true })).await;
     assert_eq!(r.v["grants"].as_array().unwrap().len(), 1, "same folder: changed, not duplicated");
     assert_eq!(r.v["grants"][0], json!({ "folder": "projects/a", "access": "readwrite", "delegate": true }));
     for bad in [json!({ "folder": "../etc", "access": "read" }), json!({ "folder": "/abs", "access": "read" }), json!({ "folder": "x", "access": "admin" }), json!({ "folder": "x" }), json!({ "access": "read" }), json!({ "folder": "", "access": "read" })] {
-        assert_eq!(adm(&app, "POST", "/v1/admin/users/nick/grants", bad.clone()).await.status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(adm(&app, "POST", "/v1/admin/users/quinn/grants", bad.clone()).await.status, StatusCode::BAD_REQUEST, "{bad}");
     }
-    assert_eq!(adm(&app, "POST", "/v1/admin/users/nick/grants", json!({ "folder": "", "access": "read", "confirm_root": true })).await.status, StatusCode::OK);
-    assert_eq!(adm(&app, "DELETE", "/v1/admin/users/nick/grants?folder=", Value::Null).await.status, StatusCode::OK, "whole tree removed with an empty folder");
-    assert_eq!(adm(&app, "DELETE", "/v1/admin/users/nick/grants", Value::Null).await.status, StatusCode::BAD_REQUEST);
-    assert_eq!(adm(&app, "DELETE", "/v1/admin/users/nick/grants?folder=nothing", Value::Null).await.status, StatusCode::NOT_FOUND);
-    let r = adm(&app, "DELETE", "/v1/admin/users/nick/grants?folder=projects%2Fa", Value::Null).await;
+    assert_eq!(adm(&app, "POST", "/v1/admin/users/quinn/grants", json!({ "folder": "", "access": "read", "confirm_root": true })).await.status, StatusCode::OK);
+    assert_eq!(adm(&app, "DELETE", "/v1/admin/users/quinn/grants?folder=", Value::Null).await.status, StatusCode::OK, "whole tree removed with an empty folder");
+    assert_eq!(adm(&app, "DELETE", "/v1/admin/users/quinn/grants", Value::Null).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(adm(&app, "DELETE", "/v1/admin/users/quinn/grants?folder=nothing", Value::Null).await.status, StatusCode::NOT_FOUND);
+    let r = adm(&app, "DELETE", "/v1/admin/users/quinn/grants?folder=projects%2Fa", Value::Null).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.v["grants"].as_array().unwrap().len(), 0);
     assert_eq!(adm(&app, "POST", "/v1/admin/users/ghost/grants", json!({ "folder": "x", "access": "read" })).await.status, StatusCode::NOT_FOUND);
@@ -585,8 +585,8 @@ async fn grants_add_change_remove() {
 #[tokio::test]
 async fn tokens_issue_list_use_and_revoke() {
     let (dir, app) = fixture("tokens");
-    adm(&app, "POST", "/v1/admin/users", json!({ "name": "nick", "grants": [{ "folder": "shared", "access": "read" }] })).await;
-    let r = adm(&app, "POST", "/v1/admin/users/nick/tokens", json!({ "label": "agent", "grants": [{ "folder": "shared", "access": "read" }], "expires_in_days": 30, "answer_access": true })).await;
+    adm(&app, "POST", "/v1/admin/users", json!({ "name": "quinn", "grants": [{ "folder": "shared", "access": "read" }] })).await;
+    let r = adm(&app, "POST", "/v1/admin/users/quinn/tokens", json!({ "label": "agent", "grants": [{ "folder": "shared", "access": "read" }], "expires_in_days": 30, "answer_access": true })).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.raw.body);
     let token = r.v["token"].as_str().unwrap().to_string();
     assert!(token.starts_with("vault_at_"));
@@ -596,22 +596,22 @@ async fn tokens_issue_list_use_and_revoke() {
     assert_eq!(call(&app, Some(&token), "POST", "/api/whoami", "{}", &[]).await.status, StatusCode::OK);
     assert_eq!(call(&app, Some(&token), "GET", "/v1/admin/users", "", &[]).await.status, StatusCode::FORBIDDEN);
     // Lists never carry a token or hash.
-    let l = adm(&app, "GET", "/v1/admin/users/nick/tokens", Value::Null).await;
+    let l = adm(&app, "GET", "/v1/admin/users/quinn/tokens", Value::Null).await;
     assert_eq!(l.v["tokens"].as_array().unwrap().len(), 1);
     assert!(!l.raw.body.contains(&token) && !l.raw.body.contains(&hash_token(&token)));
-    assert!(!adm(&app, "GET", "/v1/admin/users/nick", Value::Null).await.raw.body.contains(&token));
+    assert!(!adm(&app, "GET", "/v1/admin/users/quinn", Value::Null).await.raw.body.contains(&token));
     // A token cannot exceed its user; duplicate labels and bad labels are refused.
-    assert_eq!(adm(&app, "POST", "/v1/admin/users/nick/tokens", json!({ "label": "big", "grants": [{ "folder": "shared", "access": "readwrite" }] })).await.status, StatusCode::FORBIDDEN);
-    assert_eq!(adm(&app, "POST", "/v1/admin/users/nick/tokens", json!({ "label": "agent" })).await.status, StatusCode::CONFLICT);
+    assert_eq!(adm(&app, "POST", "/v1/admin/users/quinn/tokens", json!({ "label": "big", "grants": [{ "folder": "shared", "access": "readwrite" }] })).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(adm(&app, "POST", "/v1/admin/users/quinn/tokens", json!({ "label": "agent" })).await.status, StatusCode::CONFLICT);
     for bad in [json!({ "label": "has space" }), json!({}), json!({ "label": "x", "expires_at": 5 }), json!({ "label": "x", "expires_in_days": 0 }), json!({ "label": "x", "expires_in_days": 2, "expires_at": 99999999999u64 })] {
-        assert_eq!(adm(&app, "POST", "/v1/admin/users/nick/tokens", bad.clone()).await.status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(adm(&app, "POST", "/v1/admin/users/quinn/tokens", bad.clone()).await.status, StatusCode::BAD_REQUEST, "{bad}");
     }
     // Default grants are the user's own.
-    let d = adm(&app, "POST", "/v1/admin/users/nick/tokens", json!({ "label": "dflt" })).await;
+    let d = adm(&app, "POST", "/v1/admin/users/quinn/tokens", json!({ "label": "dflt" })).await;
     assert!(d.v["grants"].as_array().unwrap().iter().any(|g| g["folder"] == "shared"));
     // Revoke by label.
     let rv = adm(&app, "POST", "/v1/admin/tokens/agent/revoke", json!({})).await;
-    assert_eq!((rv.status, rv.v["user"].as_str()), (StatusCode::OK, Some("nick")));
+    assert_eq!((rv.status, rv.v["user"].as_str()), (StatusCode::OK, Some("quinn")));
     assert_eq!(call(&app, Some(&token), "POST", "/api/whoami", "{}", &[]).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(adm(&app, "POST", "/v1/admin/tokens/agent/revoke", json!({})).await.status, StatusCode::NOT_FOUND);
     assert_eq!(adm(&app, "POST", "/v1/admin/users/ghost/tokens", json!({ "label": "x" })).await.status, StatusCode::NOT_FOUND);
@@ -625,21 +625,21 @@ async fn tokens_issue_list_use_and_revoke() {
 #[tokio::test]
 async fn every_change_and_failure_is_audited_without_secrets() {
     let (dir, app) = fixture("audit");
-    let made = adm(&app, "POST", "/v1/admin/users", json!({ "name": "nick" })).await;
+    let made = adm(&app, "POST", "/v1/admin/users", json!({ "name": "quinn" })).await;
     let link = made.v["link"].as_str().unwrap().to_string();
-    adm(&app, "POST", "/v1/admin/users/nick/grants", json!({ "folder": "docs", "access": "read" })).await;
-    let t = adm(&app, "POST", "/v1/admin/users/nick/tokens", json!({ "label": "k1" })).await;
+    adm(&app, "POST", "/v1/admin/users/quinn/grants", json!({ "folder": "docs", "access": "read" })).await;
+    let t = adm(&app, "POST", "/v1/admin/users/quinn/tokens", json!({ "label": "k1" })).await;
     adm(&app, "POST", "/v1/admin/tokens/k1/revoke", json!({})).await;
-    adm(&app, "DELETE", "/v1/admin/users/nick/grants?folder=docs", Value::Null).await;
-    adm(&app, "PATCH", "/v1/admin/users/nick", json!({ "role": "owner" })).await;
-    adm(&app, "PATCH", "/v1/admin/users/nick", json!({ "status": "disabled" })).await;
-    adm(&app, "PATCH", "/v1/admin/users/nick", json!({ "status": "active" })).await;
+    adm(&app, "DELETE", "/v1/admin/users/quinn/grants?folder=docs", Value::Null).await;
+    adm(&app, "PATCH", "/v1/admin/users/quinn", json!({ "role": "owner" })).await;
+    adm(&app, "PATCH", "/v1/admin/users/quinn", json!({ "status": "disabled" })).await;
+    adm(&app, "PATCH", "/v1/admin/users/quinn", json!({ "status": "active" })).await;
     adm(&app, "POST", &format!("/v1/admin/invites/{}/revoke", made.v["id"].as_str().unwrap()), json!({})).await;
     adm(&app, "POST", "/v1/admin/users/bulk", json!({ "lines": "zed1\nzed2" })).await;
-    adm(&app, "PATCH", "/v1/admin/users/nick", json!({ "status": "disabled" })).await;
-    adm(&app, "DELETE", "/v1/admin/users/nick?confirm_name=nick", Value::Null).await;
+    adm(&app, "PATCH", "/v1/admin/users/quinn", json!({ "status": "disabled" })).await;
+    adm(&app, "DELETE", "/v1/admin/users/quinn?confirm_name=quinn", Value::Null).await;
     // Failures: duplicate, unknown user, not allowed.
-    adm(&app, "POST", "/v1/admin/users", json!({ "name": "sam" })).await;
+    adm(&app, "POST", "/v1/admin/users", json!({ "name": "morgan" })).await;
     adm(&app, "PATCH", "/v1/admin/users/ghost", json!({ "role": "user" })).await;
     call(&app, Some(ALICE_ROOT), "GET", "/v1/admin/users", "", &[]).await;
 
@@ -649,7 +649,7 @@ async fn every_change_and_failure_is_audited_without_secrets() {
     }
     let line = log.lines().find(|l| l.contains("\"action\":\"user.create\"")).unwrap();
     let v: Value = serde_json::from_str(line).unwrap();
-    assert_eq!((v["actor"].as_str(), v["path"].as_str(), v["result"].as_str(), v["via"].as_str()), (Some("sam"), Some("nick"), Some("ok"), Some("token:sam-admin")));
+    assert_eq!((v["actor"].as_str(), v["path"].as_str(), v["result"].as_str(), v["via"].as_str()), (Some("morgan"), Some("quinn"), Some("ok"), Some("token:morgan-admin")));
     assert!(log.lines().any(|l| l.contains("\"action\":\"user.create\"") && l.contains("\"result\":\"conflict\"")), "failure audited");
     assert!(log.lines().any(|l| l.contains("\"action\":\"user.update\"") && l.contains("\"result\":\"not_found\"")));
     assert!(log.lines().any(|l| l.contains("\"action\":\"auth\"") && l.contains("admin-api") && l.contains("forbidden")));

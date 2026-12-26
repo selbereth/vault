@@ -34,6 +34,8 @@ base64 = "0.22"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "http1", "tls12", "webpki-roots"] }
 webpki-roots = "1"
+# Hook secrets at rest (src/hook_secrets.rs). Already in the lock file through rustls.
+ring = "0.17"
 http-body-util = "0.1"
 
 [dev-dependencies]

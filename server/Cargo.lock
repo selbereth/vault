@@ -1110,6 +1110,7 @@ dependencies = [
  "pulldown-cmark",
  "rand_core",
  "rcgen",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

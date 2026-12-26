@@ -483,7 +483,7 @@ async fn a_redirect_from_a_peer_is_not_followed() {
         }
     });
     let client = PeerClient::new(Identity::generate(), "me.example", true).with_timeouts(Duration::from_secs(3), Duration::from_secs(5));
-    let r = client.call_url(&format!("http://127.0.0.1:{port}"), "read", "sam@me.example", &json!({"path": "a.md"})).await;
+    let r = client.call_url(&format!("http://127.0.0.1:{port}"), "read", "morgan@me.example", &json!({"path": "a.md"})).await;
     assert!(r.is_err(), "a 302 is an error, never followed");
     assert_eq!(hits.load(Ordering::SeqCst), 1, "exactly one request: the redirect target was not contacted");
 }
@@ -732,9 +732,9 @@ async fn scenario_13_17_a_huge_or_stalling_peer_costs_bounded_time_and_memory() 
     });
     let client = PeerClient::new(Identity::generate(), "me.example", true).with_timeouts(Duration::from_secs(1), Duration::from_secs(2));
     let t = std::time::Instant::now();
-    let big_err = client.call_url(&format!("http://127.0.0.1:{big_port}"), "read", "sam@me.example", &json!({"path": "a.md"})).await;
+    let big_err = client.call_url(&format!("http://127.0.0.1:{big_port}"), "read", "morgan@me.example", &json!({"path": "a.md"})).await;
     assert!(big_err.is_err(), "an oversized answer is refused");
-    let stall_err = client.call_url(&format!("http://127.0.0.1:{stall_port}"), "search", "sam@me.example", &json!({"query": "x"})).await;
+    let stall_err = client.call_url(&format!("http://127.0.0.1:{stall_port}"), "search", "morgan@me.example", &json!({"query": "x"})).await;
     assert!(stall_err.is_err(), "a stalled peer times out");
     assert!(t.elapsed() < Duration::from_secs(8), "bounded: {:?}", t.elapsed());
 }
@@ -833,7 +833,7 @@ fn scenario_20_a_local_user_name_with_an_at_sign_is_rejected() {
         let toml = format!("[[users]]\nname = {bad:?}\n");
         assert!(Config::parse(&toml).is_err(), "config accepted {bad:?}");
     }
-    for good in ["sam", "root", "a.b_c-d", "User9"] {
+    for good in ["morgan", "root", "a.b_c-d", "User9"] {
         check_user_name(good).unwrap();
     }
 }
@@ -857,9 +857,9 @@ mod vw {
     };
 
     const GRANTEE_HOST: &str = "alice-host.example";
-    const SAM: &str = "sam@alice-host.example";
+    const MORGAN: &str = "morgan@alice-host.example";
     const KIM: &str = "kim@alice-host.example";
-    const T_SAM: &str = "sam-viewer-token-0123456789";
+    const T_MORGAN: &str = "morgan-viewer-token-0123456789";
     const T_KIM: &str = "kim-viewer-token-0123456789";
 
     static N: AtomicU32 = AtomicU32::new(0);
@@ -914,7 +914,7 @@ mod vw {
         reg.approve(GRANTEE_HOST, "test", now - 90).unwrap();
         reg.save(&owner_dir).unwrap();
         let mut g = PeerGrants::load(&owner_dir).unwrap();
-        g.add(SAM, "projects/demo", Access::ReadWrite, "root", now, None).unwrap();
+        g.add(MORGAN, "projects/demo", Access::ReadWrite, "root", now, None).unwrap();
         g.add(KIM, "projects/demo", Access::Read, "root", now, None).unwrap();
         g.save(&owner_dir).unwrap();
         let owner = vault::http::app(&owner_dir).unwrap();
@@ -936,7 +936,7 @@ mod vw {
     host = "{GRANTEE_HOST}"
 
     [[users]]
-    name = "sam"
+    name = "morgan"
     password_hash = "{h}"
     grants = [{{ folder = "", access = "readwrite" }}]
 
@@ -951,8 +951,8 @@ mod vw {
     grants = [{{ folder = "local", access = "readwrite" }}]
 
     [[tokens]]
-    label = "sam-rw"
-    user = "sam"
+    label = "morgan-rw"
+    user = "morgan"
     sha256 = "{a}"
     grants = [{{ folder = "", access = "readwrite" }}]
 
@@ -962,7 +962,7 @@ mod vw {
     sha256 = "{b}"
     grants = [{{ folder = "", access = "readwrite" }}]
     "#,
-                a = hash_token(T_SAM),
+                a = hash_token(T_MORGAN),
                 b = hash_token(T_KIM),
             ),
         )
@@ -1016,8 +1016,8 @@ mod vw {
     async fn scenario_18_hostile_owner_content_is_escaped_and_external_links_carry_rel() {
         let w = world("attack18").await;
         seed(&w.owner_dir, "projects/demo/evil.md", "# Evil\n\n<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n[js](javascript:alert)\n\n[phish](https://phish.example/login)\n\n![i](x\" onerror=\"a)\n");
-        let sam = session(&w, "sam").await;
-        let r = get(&w.grantee, "/view/@bob/projects/demo/evil.md", Some(&sam)).await;
+        let morgan = session(&w, "morgan").await;
+        let r = get(&w.grantee, "/view/@bob/projects/demo/evil.md", Some(&morgan)).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
         assert!(!r.body.contains("<script>alert") && !r.body.contains("<img src=x"), "{}", r.body);
         assert!(!r.body.contains("href=\"javascript:"), "{}", r.body);
@@ -1025,7 +1025,7 @@ mod vw {
         assert!(r.body.contains("rel=\"noopener noreferrer nofollow\" href=\"https://phish.example/login\""), "{}", r.body);
         assert!(r.header("content-security-policy").contains("script-src 'none'"));
         // Folder links are built from validated paths only.
-        let l = get(&w.grantee, "/view/@bob/projects/demo/", Some(&sam)).await;
+        let l = get(&w.grantee, "/view/@bob/projects/demo/", Some(&morgan)).await;
         assert!(!l.body.contains("href=\"/view/@bob/../") && !l.body.contains("%2e%2e"), "{}", l.body);
     }
 
@@ -1035,22 +1035,22 @@ mod vw {
         // Read-only grantee: refused. Readwrite: works.
         let (s, v) = api(&w.grantee, T_KIM, "share_create", json!({ "path": "@bob/projects/demo/a.md" })).await;
         assert!(s.is_client_error(), "{s} {v}");
-        let (s, v) = api(&w.grantee, T_SAM, "share_create", json!({ "path": "@bob/projects/demo/a.md" })).await;
+        let (s, v) = api(&w.grantee, T_MORGAN, "share_create", json!({ "path": "@bob/projects/demo/a.md" })).await;
         assert_eq!(s, StatusCode::OK, "{v}");
         let rel = local_part(v["url"].as_str().unwrap(), &w.bro_host);
         assert_eq!(get(&w.owner, &rel, None).await.status, StatusCode::OK);
         // Grant removed: dead. The same user is granted again LATER: the old link stays dead.
         let now = util::now_secs();
         let mut g = PeerGrants::load(&w.owner_dir).unwrap();
-        let ids: Vec<String> = g.grants.iter().filter(|x| x.grantee == SAM).map(|x| x.id.clone()).collect();
+        let ids: Vec<String> = g.grants.iter().filter(|x| x.grantee == MORGAN).map(|x| x.id.clone()).collect();
         for id in &ids {
             g.revoke(id, now).unwrap();
         }
-        g.add(SAM, "projects/demo", Access::ReadWrite, "root", now + 100, None).unwrap();
+        g.add(MORGAN, "projects/demo", Access::ReadWrite, "root", now + 100, None).unwrap();
         g.save(&w.owner_dir).unwrap();
         assert_eq!(get(&w.owner, &rel, None).await.status, StatusCode::NOT_FOUND, "no revival after a later re-grant");
         // Peer revoke kills links too.
-        let (s, v) = api(&w.grantee, T_SAM, "share_create", json!({ "path": "@bob/projects/demo/b.md" })).await;
+        let (s, v) = api(&w.grantee, T_MORGAN, "share_create", json!({ "path": "@bob/projects/demo/b.md" })).await;
         assert_eq!(s, StatusCode::OK, "{v}");
         let rel2 = local_part(v["url"].as_str().unwrap(), &w.bro_host);
         let mut reg = Registry::load(&w.owner_dir).unwrap();

@@ -410,14 +410,14 @@ async fn an_unreachable_peer_stops_the_rotation_until_it_is_forced() {
 
 // ---- F11b: peer revoke ---------------------------------------------------------------------------------------------
 
-const T_SAM: &str = "sam-token-for-revoke-tests-0123456789";
+const T_MORGAN: &str = "morgan-token-for-revoke-tests-0123456789";
 
 async fn call(app: &Router, op: &str, body: Value) -> (u16, Value) {
-    let r = send(app, "POST", &format!("/api/{op}"), &[("authorization", format!("Bearer {T_SAM}")), ("content-type", "application/json".into())], &body.to_string()).await;
+    let r = send(app, "POST", &format!("/api/{op}"), &[("authorization", format!("Bearer {T_MORGAN}")), ("content-type", "application/json".into())], &body.to_string()).await;
     (r.status.as_u16(), serde_json::from_str(&r.body).unwrap_or(Value::Null))
 }
 
-/// OWNER (`bob` for the grantee, grants `sam` read on projects/demo) and GRANTEE (mount
+/// OWNER (`bob` for the grantee, grants `morgan` read on projects/demo) and GRANTEE (mount
 /// `@bob`, plus `@dead` pointing at a port nobody listens on). `serve_grantee` false leaves the
 /// grantee's port closed (its router still answers in-process), so a revoke notice cannot reach it.
 async fn fed(serve_grantee: bool) -> (Srv, Srv, String) {
@@ -433,9 +433,9 @@ async fn fed(serve_grantee: bool) -> (Srv, Srv, String) {
     fs::write(
         g.dir.join("vault.toml"),
         format!(
-            "[peer]\nallow_http_loopback = true\nhost = \"{}\"\n\n{admin}\n[[users]]\nname = \"sam\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[tokens]]\nlabel = \"sam\"\nuser = \"sam\"\nsha256 = \"{}\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n",
+            "[peer]\nallow_http_loopback = true\nhost = \"{}\"\n\n{admin}\n[[users]]\nname = \"morgan\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[tokens]]\nlabel = \"morgan\"\nuser = \"morgan\"\nsha256 = \"{}\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n",
             g.host,
-            hash_token(T_SAM)
+            hash_token(T_MORGAN)
         ),
     )
     .unwrap();
@@ -445,7 +445,7 @@ async fn fed(serve_grantee: bool) -> (Srv, Srv, String) {
     reg.approve(&g.host, "test", now - 90).unwrap();
     reg.save(&o.dir).unwrap();
     let mut grants = vault::peer::ops::PeerGrants::load(&o.dir).unwrap();
-    grants.add(&format!("sam@{}", g.host), "projects/demo", vault::config::Access::Read, "root", now, None).unwrap();
+    grants.add(&format!("morgan@{}", g.host), "projects/demo", vault::config::Access::Read, "root", now, None).unwrap();
     grants.add(&format!("kim@{}", g.host), "projects/demo", vault::config::Access::Read, "root", now, None).unwrap();
     grants.save(&o.dir).unwrap();
     let mut reg = Registry::default();
@@ -502,7 +502,7 @@ async fn revoke_marks_both_sides_and_every_later_call_is_forbidden_peer_revoked(
     // Any call from the revoked host to the owner is forbidden with peer_revoked.
     let c = PeerClient::new(g.key(), &g.host, true);
     for op in ["grants", "read", "whoami"] {
-        let e = c.call(&o.host, op, &format!("sam@{}", g.host), &json!({ "path": "projects/demo/a.md" })).await.unwrap_err();
+        let e = c.call(&o.host, op, &format!("morgan@{}", g.host), &json!({ "path": "projects/demo/a.md" })).await.unwrap_err();
         assert_eq!(e.kind, Kind::Forbidden, "{op}: {e:?}");
         assert_eq!(reason(&e), "peer_revoked", "{op}");
     }

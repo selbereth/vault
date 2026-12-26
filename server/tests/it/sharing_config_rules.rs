@@ -10,27 +10,27 @@ use vault::config::{Access, Config, Grant};
 
 const BASE: &str = r#"
 [[users]]
-name = "sam"
+name = "morgan"
 role = "admin"
 grants = [{ folder = "", access = "readwrite" }]
 [[users]]
-name = "nick"
-grants = [{ folder = "inbox/to-nick", access = "readwrite" }, { folder = "nick/notes", access = "readwrite" }]
+name = "quinn"
+grants = [{ folder = "inbox/to-quinn", access = "readwrite" }, { folder = "quinn/notes", access = "readwrite" }]
 [[tokens]]
-label = "nick-tok"
-user = "nick"
+label = "quinn-tok"
+user = "quinn"
 sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
-grants = [{ folder = "nick/notes", access = "read" }]
+grants = [{ folder = "quinn/notes", access = "read" }]
 "#;
 
 #[test]
 fn user_grant_on_another_users_home_is_refused_on_parse_and_save() {
-    let bad = BASE.replace("{ folder = \"inbox/to-nick\", access = \"readwrite\" }", "{ folder = \"sam/x\", access = \"read\" }");
+    let bad = BASE.replace("{ folder = \"inbox/to-quinn\", access = \"readwrite\" }", "{ folder = \"morgan/x\", access = \"read\" }");
     let e = Config::parse(&bad).unwrap_err();
-    assert!(e.message.contains("private home of user 'sam'"), "{}", e.message);
+    assert!(e.message.contains("private home of user 'morgan'"), "{}", e.message);
 
     let mut cfg = Config::parse(BASE).unwrap();
-    cfg.users[1].grants.push(Grant { folder: "sam/x".into(), access: Access::Read });
+    cfg.users[1].grants.push(Grant { folder: "morgan/x".into(), access: Access::Read });
     let dir = test_root().join("scr-save");
     fs::create_dir_all(&dir).unwrap();
     assert!(cfg.save(&dir.join("vault.toml")).is_err());
@@ -39,9 +39,9 @@ fn user_grant_on_another_users_home_is_refused_on_parse_and_save() {
 
 #[test]
 fn token_grant_on_another_users_home_is_refused() {
-    let bad = BASE.replace("grants = [{ folder = \"nick/notes\", access = \"read\" }]\n", "grants = [{ folder = \"sam/x\", access = \"read\" }]\n");
+    let bad = BASE.replace("grants = [{ folder = \"quinn/notes\", access = \"read\" }]\n", "grants = [{ folder = \"morgan/x\", access = \"read\" }]\n");
     let e = Config::parse(&bad).unwrap_err();
-    assert!(e.message.contains("token 'nick-tok'") && e.message.contains("'sam'"), "{}", e.message);
+    assert!(e.message.contains("token 'quinn-tok'") && e.message.contains("'morgan'"), "{}", e.message);
 }
 
 #[test]
@@ -59,21 +59,27 @@ fn user_shares_file_in_data_dir_does_not_change_loading() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("vault.toml"), BASE).unwrap();
     let before = Config::load(&dir.join("vault.toml")).unwrap();
+    fs::create_dir_all(dir.join("user-shares")).unwrap();
     fs::write(
-        dir.join("user-shares.toml"),
+        dir.join("user-shares").join("morgan.toml"),
         r#"[[share]]
 id = "us_0001"
-owner = "sam"
-path = "sam/x"
-grantee = "nick"
+owner = "morgan"
+path = "morgan/x"
+grantee = "quinn"
 access = "read"
 created_at = "2026-12-17T10:00:00Z"
-
-[[share]]
+"#,
+    )
+    .unwrap();
+    // The second row belongs to its own owner, so it lives in its own file.
+    fs::write(
+        dir.join("user-shares").join("quinn.toml"),
+        r#"[[share]]
 id = "us_0002"
-owner = "nick"
-path = "nick/notes"
-grantee = "sam"
+owner = "quinn"
+path = "quinn/notes"
+grantee = "morgan"
 access = "read"
 created_at = "2026-12-17T10:05:00Z"
 "#,
@@ -83,5 +89,5 @@ created_at = "2026-12-17T10:05:00Z"
     assert_eq!(before.users.len(), after.users.len());
     after.save(&dir.join("vault2.toml")).expect("still saves");
     // The shares file was not read, rewritten or removed by the config.
-    assert!(fs::read_to_string(dir.join("user-shares.toml")).unwrap().contains("us_0001"));
+    assert!(fs::read_to_string(dir.join("user-shares").join("morgan.toml")).unwrap().contains("us_0001"));
 }

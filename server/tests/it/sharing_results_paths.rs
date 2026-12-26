@@ -17,20 +17,20 @@ fn fixture(name: &str) -> (Store, Config) {
     fs::create_dir_all(dir.join("notes")).unwrap();
     let cfg = r#"
 [[users]]
-name = "nick"
-grants = [{ folder = "nick", access = "readwrite" }]
+name = "quinn"
+grants = [{ folder = "quinn", access = "readwrite" }]
 
 [[users]]
 name = "ann"
 grants = [{ folder = "ann", access = "readwrite" }]
 "#;
     fs::write(dir.join("vault.toml"), cfg).unwrap();
-    seed(&dir, "nick/plans/a.md", "plan a quokka links [[b]]\n");
-    seed(&dir, "nick/plans/b.md", "plan b quokka\n");
-    seed(&dir, "nick/secret.md", "secret quokka\n");
+    seed(&dir, "quinn/plans/a.md", "plan a quokka links [[b]]\n");
+    seed(&dir, "quinn/plans/b.md", "plan b quokka\n");
+    seed(&dir, "quinn/secret.md", "secret quokka\n");
     seed(&dir, "ann/own.md", "ann quokka\n");
     let mut t = UserShares::load(&dir).unwrap();
-    t.add("nick", "nick/plans", "ann", Access::Read, 10).unwrap();
+    t.add("quinn", "quinn/plans", "ann", Access::Read, 10).unwrap();
     t.save(&dir).unwrap();
     let store = Store::open(&dir).unwrap();
     (store, Config::load(&dir.join("vault.toml")).unwrap())
@@ -50,25 +50,25 @@ fn paths(v: &Value, key: &str) -> Vec<String> {
 fn search_and_find_through_at_scope_use_at_paths() {
     let (store, cfg) = fixture("sf");
     let a = cfg.session_principal("ann").unwrap();
-    let v = run(&store, &a, "search", json!({"q":"quokka","folder":"@nick/plans"})).unwrap();
-    assert_eq!(paths(&v, "hits"), vec!["@nick/plans/a.md", "@nick/plans/b.md"], "{v}");
-    let v = run(&store, &a, "find", json!({"folder":"@nick/plans","type":"note"})).unwrap();
-    assert_eq!(paths(&v, "entries"), vec!["@nick/plans/a.md", "@nick/plans/b.md"], "{v}");
-    assert_eq!(v["folder"], "@nick/plans", "{v}");
+    let v = run(&store, &a, "search", json!({"q":"quokka","folder":"@quinn/plans"})).unwrap();
+    assert_eq!(paths(&v, "hits"), vec!["@quinn/plans/a.md", "@quinn/plans/b.md"], "{v}");
+    let v = run(&store, &a, "find", json!({"folder":"@quinn/plans","type":"note"})).unwrap();
+    assert_eq!(paths(&v, "entries"), vec!["@quinn/plans/a.md", "@quinn/plans/b.md"], "{v}");
+    assert_eq!(v["folder"], "@quinn/plans", "{v}");
     // the rewritten path can be used again
-    let again = run(&store, &a, "read", json!({"path": "@nick/plans/a.md"})).unwrap();
-    assert_eq!(again["path"], "@nick/plans/a.md");
+    let again = run(&store, &a, "read", json!({"path": "@quinn/plans/a.md"})).unwrap();
+    assert_eq!(again["path"], "@quinn/plans/a.md");
 }
 
 #[test]
 fn list_and_backlinks_use_at_paths() {
     let (store, cfg) = fixture("lb");
     let a = cfg.session_principal("ann").unwrap();
-    let v = run(&store, &a, "list", json!({"folder":"@nick/plans"})).unwrap();
-    assert_eq!(paths(&v, "entries"), vec!["@nick/plans/a.md", "@nick/plans/b.md"], "{v}");
-    let v = run(&store, &a, "backlinks", json!({"path":"@nick/plans/b.md"})).unwrap();
-    assert_eq!(v["path"], "@nick/plans/b.md", "{v}");
-    assert_eq!(paths(&v, "backlinks"), vec!["@nick/plans/a.md"], "{v}");
+    let v = run(&store, &a, "list", json!({"folder":"@quinn/plans"})).unwrap();
+    assert_eq!(paths(&v, "entries"), vec!["@quinn/plans/a.md", "@quinn/plans/b.md"], "{v}");
+    let v = run(&store, &a, "backlinks", json!({"path":"@quinn/plans/b.md"})).unwrap();
+    assert_eq!(v["path"], "@quinn/plans/b.md", "{v}");
+    assert_eq!(paths(&v, "backlinks"), vec!["@quinn/plans/a.md"], "{v}");
 }
 
 #[test]

@@ -39,11 +39,11 @@ fn tmp(name: &str) -> PathBuf {
     d
 }
 
-fn cfg_text(extra_sam: &str, status: &str) -> String {
+fn cfg_text(extra_morgan: &str, status: &str) -> String {
     format!(
         r#"
 [[users]]
-name = "sam"
+name = "morgan"
 role = "admin"
 status = "{status}"
 [[users.grants]]
@@ -57,9 +57,9 @@ delegate = true
 [[users.grants]]
 folder = "private"
 access = "readwrite"
-{extra_sam}
+{extra_morgan}
 [[users]]
-name = "nick"
+name = "quinn"
 [[users.grants]]
 folder = ""
 access = "readwrite"
@@ -104,7 +104,7 @@ fn req(id: &str, to: &str, from: &str, host: &str, paths: &[&str], level: Access
 }
 
 fn ans() -> Answerer<'static> {
-    Answerer { user: "sam", by: "sam", via: "viewer", max_duration_days: Some(90) }
+    Answerer { user: "morgan", by: "morgan", via: "viewer", max_duration_days: Some(90) }
 }
 
 fn w(folder: &str, access: Access) -> Wish {
@@ -118,16 +118,16 @@ fn world(name: &str, status: PeerStatus, level: Access, paths: &[&str]) -> (Path
     let public = Identity::generate().public_b64();
     match status {
         PeerStatus::Introduced => {
-            reg.add_introduced("s1.example", &public, None, &["sam".to_string()], "sam", "ar_00000001", T0).unwrap();
+            reg.add_introduced("s1.example", &public, None, &["morgan".to_string()], "morgan", "ar_00000001", T0).unwrap();
         }
         _ => {
-            reg.add_pending("s1.example", &public, None, &["sam".to_string()], T0).unwrap();
+            reg.add_pending("s1.example", &public, None, &["morgan".to_string()], T0).unwrap();
             reg.approve("s1.example", "test", T0).unwrap();
         }
     }
     reg.save(&d).unwrap();
     let id = "ar_01JAAAAAAAAA".to_string();
-    AccessStore::open(&d).unwrap().update_incoming(|b| b.insert(req(&id, "sam", "kid@s1.example", "s1.example", paths, level), &AccessConfig::default(), T0)).unwrap();
+    AccessStore::open(&d).unwrap().update_incoming(|b| b.insert(req(&id, "morgan", "kid@s1.example", "s1.example", paths, level), &AccessConfig::default(), T0)).unwrap();
     (d, id)
 }
 
@@ -143,7 +143,7 @@ fn store_modes_and_atomic_roundtrip() {
     let s = AccessStore::open(&d).unwrap();
     assert_eq!(fs::metadata(s.dir()).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(s.load_incoming().unwrap(), Incoming::default());
-    s.update_incoming(|b| b.insert(req("ar_01JAAAAAAAAA", "sam", "k@s1.example", "s1.example", &["a"], Access::Read), &AccessConfig::default(), T0)).unwrap();
+    s.update_incoming(|b| b.insert(req("ar_01JAAAAAAAAA", "morgan", "k@s1.example", "s1.example", &["a"], Access::Read), &AccessConfig::default(), T0)).unwrap();
     let f = s.dir().join("requests.json");
     assert_eq!(fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(fs::metadata(s.dir().join("access.lock")).unwrap().permissions().mode() & 0o777, 0o600);
@@ -181,7 +181,7 @@ fn pending_to_granted_and_revoked() {
     let t = PeerGrants::load(&d).unwrap();
     let g = &t.grants[0];
     assert_eq!((g.grantee.as_str(), g.folder.as_str(), g.access), ("kid@s1.example", "shared", Access::Read));
-    assert_eq!((g.granted_by.as_deref(), g.request_id.as_deref(), g.delegated), (Some("sam"), Some(id.as_str()), true));
+    assert_eq!((g.granted_by.as_deref(), g.request_id.as_deref(), g.delegated), (Some("morgan"), Some(id.as_str()), true));
     assert_eq!(g.expires_at, Some(T0 + 5 + 30 * DAY));
     // same answer again: idempotent, no second row
     let (a2, refs2) = access::answer_grant(&d, &cfg(), &ans(), &id, &[w("shared", Access::Read)], Some(30), "welcome", T0 + 6).unwrap();
@@ -206,12 +206,12 @@ fn pending_to_granted_and_revoked() {
 fn deny_withdraw_snooze_and_wrong_user() {
     let (d, id) = world("deny", PeerStatus::Active, Access::Read, &["shared"]);
     // someone else cannot see or answer it
-    let other = Answerer { user: "nick", by: "nick", via: "viewer", max_duration_days: None };
+    let other = Answerer { user: "quinn", by: "quinn", via: "viewer", max_duration_days: None };
     assert_eq!(access::answer_deny(&d, &other, &id, "", T0).unwrap_err().kind, Kind::NotFound);
     assert_eq!(access::withdraw(&d, &id, "other@s1.example", "s1.example", T0).unwrap_err().kind, Kind::NotFound);
     assert_eq!(access::withdraw(&d, &id, "kid@s1.example", "evil.example", T0).unwrap_err().kind, Kind::NotFound);
     let s = AccessStore::open(&d).unwrap();
-    s.update_incoming(|b| b.snooze(&id, "sam", T0 + 100 * DAY, T0)).unwrap();
+    s.update_incoming(|b| b.snooze(&id, "morgan", T0 + 100 * DAY, T0)).unwrap();
     assert_eq!(s.load_incoming().unwrap().get(&id).unwrap().snoozed_until, Some(T0 + 14 * DAY), "snooze is capped at expiry");
     assert_eq!(status_of(&d, &id), RequestStatus::Pending);
     assert_eq!(access::answer_deny(&d, &ans(), &id, "no thanks", T0 + 1).unwrap(), Applied::Applied);
@@ -259,7 +259,7 @@ fn sweeper_expires_requests_of_disabled_users_and_purges_old_decided() {
         o.insert(
             OutRequest {
                 id: "ar_01JOUTOUT".into(),
-                user: "sam".into(),
+                user: "morgan".into(),
                 to: "u2".into(),
                 to_server: "s2.example".into(),
                 level: Access::Read,
@@ -293,24 +293,24 @@ fn sweeper_expires_requests_of_disabled_users_and_purges_old_decided() {
 fn insert_caps_idempotency_and_validation() {
     let ac = AccessConfig { max_pending_per_user: 3, max_pending_per_host_per_user: 2, max_pending_total: 100, ..AccessConfig::default() };
     let mut b = Incoming::default();
-    let r1 = req("ar_01JAAAAAAA01", "sam", "a@s1.example", "s1.example", &["x"], Access::Read);
+    let r1 = req("ar_01JAAAAAAA01", "morgan", "a@s1.example", "s1.example", &["x"], Access::Read);
     assert_eq!(b.insert(r1.clone(), &ac, T0).unwrap(), Inserted::New);
     // same id from the same host: stored reply, nothing new
     assert_eq!(b.insert(r1.clone(), &ac, T0).unwrap(), Inserted::Existing(r1.id.clone()));
     // identical pending request under a new id: the existing one
-    let dup = req("ar_01JAAAAAAA02", "sam", "a@s1.example", "s1.example", &["x"], Access::Read);
+    let dup = req("ar_01JAAAAAAA02", "morgan", "a@s1.example", "s1.example", &["x"], Access::Read);
     assert_eq!(b.insert(dup, &ac, T0).unwrap(), Inserted::Existing(r1.id.clone()));
     // same id from another host is a conflict
-    assert_eq!(b.insert(req("ar_01JAAAAAAA01", "sam", "a@s9.example", "s9.example", &["y"], Access::Read), &ac, T0).unwrap_err().kind, Kind::Conflict);
-    assert_eq!(b.insert(req("ar_01JAAAAAAA03", "sam", "a@s1.example", "s1.example", &["y"], Access::Read), &ac, T0).unwrap(), Inserted::New);
+    assert_eq!(b.insert(req("ar_01JAAAAAAA01", "morgan", "a@s9.example", "s9.example", &["y"], Access::Read), &ac, T0).unwrap_err().kind, Kind::Conflict);
+    assert_eq!(b.insert(req("ar_01JAAAAAAA03", "morgan", "a@s1.example", "s1.example", &["y"], Access::Read), &ac, T0).unwrap(), Inserted::New);
     // host cap (2 per host per target)
-    assert_eq!(reason(&b.insert(req("ar_01JAAAAAAA04", "sam", "b@s1.example", "s1.example", &["z"], Access::Read), &ac, T0).unwrap_err()), "too_many_pending");
-    assert_eq!(b.insert(req("ar_01JAAAAAAA05", "sam", "b@s2.example", "s2.example", &["z"], Access::Read), &ac, T0).unwrap(), Inserted::New);
+    assert_eq!(reason(&b.insert(req("ar_01JAAAAAAA04", "morgan", "b@s1.example", "s1.example", &["z"], Access::Read), &ac, T0).unwrap_err()), "too_many_pending");
+    assert_eq!(b.insert(req("ar_01JAAAAAAA05", "morgan", "b@s2.example", "s2.example", &["z"], Access::Read), &ac, T0).unwrap(), Inserted::New);
     // user cap (3)
-    assert_eq!(reason(&b.insert(req("ar_01JAAAAAAA06", "sam", "c@s3.example", "s3.example", &["z"], Access::Read), &ac, T0).unwrap_err()), "too_many_pending");
+    assert_eq!(reason(&b.insert(req("ar_01JAAAAAAA06", "morgan", "c@s3.example", "s3.example", &["z"], Access::Read), &ac, T0).unwrap_err()), "too_many_pending");
     // bad ids
     assert!(!valid_request_id("../etc") && !valid_request_id("ar_x") && valid_request_id("ar_01J8ZKQ3W4X5Y6Z7A8B9C0D1E2"));
-    assert!(b.insert(req("nope", "sam", "c@s3.example", "s3.example", &[], Access::Read), &ac, T0).is_err());
+    assert!(b.insert(req("nope", "morgan", "c@s3.example", "s3.example", &[], Access::Read), &ac, T0).is_err());
     // paths
     let pc = AccessConfig::default();
     assert_eq!(validate_paths(&pc, &["projects/demo/".into(), "projects/demo".into()]).unwrap(), vec!["projects/demo"]);
@@ -325,7 +325,7 @@ fn outgoing_caps_and_level_rule() {
     let ac = AccessConfig { out_pending_per_user: 2, out_per_user_per_day: 3, ..AccessConfig::default() };
     let mk = |id: &str, level| OutRequest {
         id: id.into(),
-        user: "sam".into(),
+        user: "morgan".into(),
         to: "u2".into(),
         to_server: "s2.example".into(),
         level,
@@ -354,8 +354,8 @@ fn outgoing_caps_and_level_rule() {
     assert_eq!(o.record_answer("ar_01JOUT0001", RequestStatus::Granted, vec![], "ok", T0 + 2).unwrap(), Applied::Repeated);
     assert_eq!(reason(&o.record_answer("ar_01JOUT0001", RequestStatus::Denied, vec![], "", T0 + 3).unwrap_err()), "already_answered");
     assert_eq!(o.record_answer("ar_01JOUT0001", RequestStatus::Revoked, vec![], "", T0 + 4).unwrap(), Applied::Applied);
-    assert_eq!(o.withdraw("ar_01JOUT0002", "sam", T0 + 5).unwrap(), Applied::Applied);
-    assert_eq!(o.withdraw("ar_01JOUT0002", "nick", T0 + 5).unwrap_err().kind, Kind::NotFound);
+    assert_eq!(o.withdraw("ar_01JOUT0002", "morgan", T0 + 5).unwrap(), Applied::Applied);
+    assert_eq!(o.withdraw("ar_01JOUT0002", "quinn", T0 + 5).unwrap_err().kind, Kind::NotFound);
     // daily cap: three created in the last day
     o.insert(mk("ar_01JOUT0003", Access::Read), &ac, T0 + 10).unwrap();
     assert_eq!(o.insert(mk("ar_01JOUT0004", Access::Read), &ac, T0 + 11).unwrap_err().kind, Kind::RateLimited);
@@ -365,7 +365,7 @@ fn outgoing_caps_and_level_rule() {
 // ---- delegation matrix -----------------------------------------------------------------------
 
 fn di<'a>(c: &'a Config, key_verified: bool, cap: Option<u64>) -> DelegationInput<'a> {
-    DelegationInput { cfg: c, granter: "sam", key_verified, max_duration_days: cap, now: T0 }
+    DelegationInput { cfg: c, granter: "morgan", key_verified, max_duration_days: cap, now: T0 }
 }
 
 #[test]
@@ -380,7 +380,7 @@ fn delegation_matrix() {
     assert_eq!(reason(&ok(&[w("shared", Access::ReadWrite)], Some(7)).unwrap_err()), "not_delegable");
     // not delegable at all (own folder without the flag, someone else's, unknown)
     // another user's private home is refused with its own reason (private homes)
-    assert_eq!(reason(&ok(&[w("nick", Access::Read)], Some(7)).unwrap_err()), "private_home");
+    assert_eq!(reason(&ok(&[w("quinn", Access::Read)], Some(7)).unwrap_err()), "private_home");
     for f in ["private", "private/x", "elsewhere"] {
         assert_eq!(reason(&ok(&[w(f, Access::Read)], Some(7)).unwrap_err()), "not_delegable", "{f}");
     }
@@ -395,10 +395,10 @@ fn delegation_matrix() {
     root_open.access.allow_root_delegation = true;
     assert!(check_delegation(&di(&root_open, true, None), &[w("", Access::Read)], Some(7)).is_ok());
     // reserved folders and mounts, even under a root delegation
-    for f in ["access-requests", "access-requests/sam"] {
+    for f in ["access-requests", "access-requests/morgan"] {
         assert_eq!(reason(&check_delegation(&di(&root_open, true, None), &[w(f, Access::Read)], Some(7)).unwrap_err()), "reserved_folder", "{f}");
     }
-    assert!(check_delegation(&di(&root_open, true, None), &[w("inbox/to-sam", Access::Read)], Some(7)).is_ok());
+    assert!(check_delegation(&di(&root_open, true, None), &[w("inbox/to-morgan", Access::Read)], Some(7)).is_ok());
     assert_eq!(reason(&check_delegation(&di(&root_open, true, None), &[w("@peer/x", Access::Read)], Some(7)).unwrap_err()), "mount_not_allowed");
     // duration: shorter than the cap passes; longer, unlimited under a cap, or zero is refused
     assert!(ok(&[w("projects", Access::Read)], Some(90)).is_ok());
@@ -476,7 +476,7 @@ fn eff(c: &Config, rows: Vec<vault::peer::ops::PeerGrant>, introduced: bool) -> 
 
 #[test]
 fn effective_grant_shrinks_when_the_granter_loses_a_grant() {
-    let row = delegated_row("projects/demo", Access::ReadWrite, Some("sam"));
+    let row = delegated_row("projects/demo", Access::ReadWrite, Some("morgan"));
     assert_eq!(eff(&cfg(), vec![row.clone()], false), vec![("projects/demo".to_string(), Access::ReadWrite)]);
     // granter's grant drops from readwrite to read: the peer shrinks with it
     let lowered = Config::parse(&cfg_text("", "active").replace("folder = \"projects\"\naccess = \"readwrite\"", "folder = \"projects\"\naccess = \"read\"")).unwrap();
@@ -488,7 +488,7 @@ fn effective_grant_shrinks_when_the_granter_loses_a_grant() {
     let removed = Config::parse(&cfg_text("", "active").replace("[[users.grants]]\nfolder = \"projects\"\naccess = \"readwrite\"\ndelegate = true", "")).unwrap();
     assert!(eff(&removed, vec![row.clone()], false).is_empty());
     // the granter's delegable folder shrinks to a subfolder: the row is cut to it
-    let wide = delegated_row("projects", Access::ReadWrite, Some("sam"));
+    let wide = delegated_row("projects", Access::ReadWrite, Some("morgan"));
     let sub = Config::parse(&cfg_text("", "active").replace("folder = \"projects\"", "folder = \"projects/demo\"")).unwrap();
     assert_eq!(eff(&sub, vec![wide], false), vec![("projects/demo".to_string(), Access::ReadWrite)]);
     // ids survive
@@ -498,7 +498,7 @@ fn effective_grant_shrinks_when_the_granter_loses_a_grant() {
 
 #[test]
 fn effective_grant_stops_when_the_granter_is_disabled_or_gone() {
-    let row = delegated_row("projects", Access::Read, Some("sam"));
+    let row = delegated_row("projects", Access::Read, Some("morgan"));
     assert_eq!(eff(&cfg(), vec![row.clone()], false).len(), 1);
     let off = Config::parse(&cfg_text("", "disabled")).unwrap();
     assert!(eff(&off, vec![row.clone()], false).is_empty());
@@ -511,7 +511,7 @@ fn admin_grants_are_capped_for_introduced_peers_but_a_users_own_answer_is_not() 
     let legacy = delegated_row("private", Access::ReadWrite, None);
     assert_eq!(eff(&Config::default(), vec![legacy.clone()], false), vec![("private".to_string(), Access::ReadWrite)]);
     assert_eq!(eff(&Config::default(), vec![legacy], true), vec![("private".to_string(), Access::Read)]);
-    let row = delegated_row("projects", Access::ReadWrite, Some("sam"));
+    let row = delegated_row("projects", Access::ReadWrite, Some("morgan"));
     assert_eq!(eff(&cfg(), vec![row], true), vec![("projects".to_string(), Access::ReadWrite)]);
 }
 
@@ -522,13 +522,13 @@ fn introduced_peer_record_roundtrips_and_pins_the_key() {
     let d = tmp("registry");
     let public = Identity::generate().public_b64();
     let mut reg = Registry::default();
-    let users = vec!["sam".to_string()];
-    let p = reg.add_introduced("s1.example", &public, None, &users, "sam", "ar_01JAAAAAAAAA", T0).unwrap().clone();
-    assert_eq!((p.status, p.introduced_for.as_deref(), p.alias_scope.as_deref(), p.key_confirmed_by_user), (PeerStatus::Introduced, Some("sam"), Some("user"), false));
+    let users = vec!["morgan".to_string()];
+    let p = reg.add_introduced("s1.example", &public, None, &users, "morgan", "ar_01JAAAAAAAAA", T0).unwrap().clone();
+    assert_eq!((p.status, p.introduced_for.as_deref(), p.alias_scope.as_deref(), p.key_confirmed_by_user), (PeerStatus::Introduced, Some("morgan"), Some("user"), false));
     // same key again: unchanged; another key: key_mismatch
-    assert_eq!(reg.add_introduced("s1.example", &public, None, &users, "nick", "ar_x", T0 + 1).unwrap().introduced_for.as_deref(), Some("sam"));
+    assert_eq!(reg.add_introduced("s1.example", &public, None, &users, "quinn", "ar_x", T0 + 1).unwrap().introduced_for.as_deref(), Some("morgan"));
     let other = Identity::generate().public_b64();
-    assert_eq!(reg.add_introduced("s1.example", &other, None, &users, "sam", "ar_x", T0).unwrap_err().kind, Kind::KeyMismatch);
+    assert_eq!(reg.add_introduced("s1.example", &other, None, &users, "morgan", "ar_x", T0).unwrap_err().kind, Kind::KeyMismatch);
     reg.set_key_confirmed("s1.example").unwrap();
     reg.save(&d).unwrap();
     let back = Registry::load(&d).unwrap();
@@ -546,7 +546,7 @@ fn introduced_peer_record_roundtrips_and_pins_the_key() {
     assert_eq!(reg.peer("s1.example").unwrap().status, PeerStatus::Active);
     assert!(reg.peer("s1.example").unwrap().alias_scope.is_none());
     reg.revoke("s1.example").unwrap();
-    assert_eq!(reg.add_introduced("s1.example", &public, None, &users, "sam", "ar_y", T0).unwrap_err().kind, Kind::Forbidden);
+    assert_eq!(reg.add_introduced("s1.example", &public, None, &users, "morgan", "ar_y", T0).unwrap_err().kind, Kind::Forbidden);
 }
 
 // ---- concurrency ------------------------------------------------------------------------------
@@ -622,8 +622,8 @@ fn racing_grant_and_revoke_leave_no_active_grant_after_revoke() {
 
 #[test]
 fn a_home_owner_hands_out_their_own_home_without_a_delegate_mark() {
-    let c = Config::parse("[[users]]\nname = \"sam\"\ngrants = [{ folder = \"sam\", access = \"readwrite\" }, { folder = \"team\", access = \"readwrite\" }]\n").unwrap();
-    let ok = check_delegation(&di(&c, true, None), &[w("sam/plans", Access::ReadWrite)], Some(7)).unwrap();
-    assert_eq!(ok[0].folder, "sam/plans");
+    let c = Config::parse("[[users]]\nname = \"morgan\"\ngrants = [{ folder = \"morgan\", access = \"readwrite\" }, { folder = \"team\", access = \"readwrite\" }]\n").unwrap();
+    let ok = check_delegation(&di(&c, true, None), &[w("morgan/plans", Access::ReadWrite)], Some(7)).unwrap();
+    assert_eq!(ok[0].folder, "morgan/plans");
     assert_eq!(reason(&check_delegation(&di(&c, true, None), &[w("team", Access::Read)], Some(7)).unwrap_err()), "not_delegable");
 }

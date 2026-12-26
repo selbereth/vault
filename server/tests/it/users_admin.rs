@@ -21,12 +21,12 @@ fn tmp(name: &str) -> std::path::PathBuf {
 }
 
 fn ctx() -> CreateCtx {
-    CreateCtx { actor: Some("sam".into()), now: NOW, reserved_names: vec![], confirm_root: false }
+    CreateCtx { actor: Some("morgan".into()), now: NOW, reserved_names: vec![], confirm_root: false }
 }
 
 fn cfg_with_admin() -> Config {
     let mut c = Config::default();
-    let mut a = NewUser::new("sam");
+    let mut a = NewUser::new("morgan");
     a.role = Role::Admin;
     ua::create_user(&mut c, &a, &ctx()).unwrap();
     c.users[0].password_hash = Some("x".into());
@@ -40,21 +40,21 @@ fn rw(f: &str) -> Grant {
 #[test]
 fn create_user_defaults_and_validation() {
     let mut c = Config::default();
-    ua::create_user(&mut c, &NewUser::new("nick"), &ctx()).unwrap();
-    let u = c.user("nick").unwrap();
+    ua::create_user(&mut c, &NewUser::new("quinn"), &ctx()).unwrap();
+    let u = c.user("quinn").unwrap();
     assert!(u.password_hash.is_none());
-    assert_eq!(u.created_by.as_deref(), Some("sam"));
+    assert_eq!(u.created_by.as_deref(), Some("morgan"));
     assert_eq!(u.created_at, Some(NOW));
     // default home folder, readwrite, delegable
-    assert_eq!(u.grants, vec![rw("nick")]);
-    assert_eq!(u.delegate, vec!["nick".to_string()]);
+    assert_eq!(u.grants, vec![rw("quinn")]);
+    assert_eq!(u.delegate, vec!["quinn".to_string()]);
 
     let mut plain = NewUser::new("bob");
     plain.home_folder = false;
     ua::create_user(&mut c, &plain, &ctx()).unwrap();
     assert!(c.user("bob").unwrap().grants.is_empty(), "default deny");
 
-    let dup = ua::create_user(&mut c, &NewUser::new("nick"), &ctx()).unwrap_err();
+    let dup = ua::create_user(&mut c, &NewUser::new("quinn"), &ctx()).unwrap_err();
     assert_eq!(dup.kind, Kind::Conflict);
     assert_eq!(dup.details.unwrap()["reason"], "user_exists");
     assert!(ua::create_user(&mut c, &NewUser::new("Vault"), &ctx()).is_err(), "reserved");
@@ -85,85 +85,85 @@ fn root_grant_needs_confirmation() {
 #[test]
 fn grants_set_add_remove_delegate() {
     let mut c = cfg_with_admin();
-    ua::set_grant(&mut c, "sam", "projects/x/", Access::Read, true, false).unwrap();
-    let u = c.user("sam").unwrap();
+    ua::set_grant(&mut c, "morgan", "projects/x/", Access::Read, true, false).unwrap();
+    let u = c.user("morgan").unwrap();
     assert!(u.grants.contains(&Grant { folder: "projects/x".into(), access: Access::Read }));
     assert!(u.delegate.contains(&"projects/x".to_string()));
     // set lowers, delegate flag can be cleared
-    ua::set_grant(&mut c, "sam", "projects/x", Access::ReadWrite, false, false).unwrap();
-    ua::set_grant(&mut c, "sam", "projects/x", Access::Read, false, false).unwrap();
-    let u = c.user("sam").unwrap();
+    ua::set_grant(&mut c, "morgan", "projects/x", Access::ReadWrite, false, false).unwrap();
+    ua::set_grant(&mut c, "morgan", "projects/x", Access::Read, false, false).unwrap();
+    let u = c.user("morgan").unwrap();
     assert_eq!(u.grants.iter().filter(|g| g.folder == "projects/x").count(), 1);
     assert!(u.grants.iter().any(|g| g.folder == "projects/x" && g.access == Access::Read));
     assert!(!u.delegate.contains(&"projects/x".to_string()));
     // add_grant never lowers
-    ua::add_grant(&mut c, "sam", rw("projects/x"), Some(true)).unwrap();
-    ua::add_grant(&mut c, "sam", Grant { folder: "projects/x".into(), access: Access::Read }, None).unwrap();
-    let u = c.user("sam").unwrap();
+    ua::add_grant(&mut c, "morgan", rw("projects/x"), Some(true)).unwrap();
+    ua::add_grant(&mut c, "morgan", Grant { folder: "projects/x".into(), access: Access::Read }, None).unwrap();
+    let u = c.user("morgan").unwrap();
     assert!(u.grants.iter().any(|g| g.folder == "projects/x" && g.access == Access::ReadWrite));
     assert!(u.delegate.contains(&"projects/x".to_string()));
-    assert_eq!(ua::list_grants(&c, Some("sam")).len(), u.grants.len());
+    assert_eq!(ua::list_grants(&c, Some("morgan")).len(), u.grants.len());
     // bad folder, unknown user
-    assert!(ua::set_grant(&mut c, "sam", "../x", Access::Read, false, false).is_err());
+    assert!(ua::set_grant(&mut c, "morgan", "../x", Access::Read, false, false).is_err());
     assert_eq!(ua::set_grant(&mut c, "ghost", "a", Access::Read, false, false).unwrap_err().kind, Kind::NotFound);
     // remove drops the delegate flag too
-    assert_eq!(ua::remove_grant(&mut c, "sam", "projects/x/").unwrap(), "projects/x");
-    assert!(!c.user("sam").unwrap().delegate.contains(&"projects/x".to_string()));
-    let e = ua::remove_grant(&mut c, "sam", "projects/x").unwrap_err();
-    assert_eq!(e.message, "sam has no grant on 'projects/x'");
+    assert_eq!(ua::remove_grant(&mut c, "morgan", "projects/x/").unwrap(), "projects/x");
+    assert!(!c.user("morgan").unwrap().delegate.contains(&"projects/x".to_string()));
+    let e = ua::remove_grant(&mut c, "morgan", "projects/x").unwrap_err();
+    assert_eq!(e.message, "morgan has no grant on 'projects/x'");
 }
 
 #[test]
 fn role_change_and_last_admin_guards() {
     let mut c = cfg_with_admin();
-    ua::create_user(&mut c, &NewUser::new("nick"), &ctx()).unwrap();
+    ua::create_user(&mut c, &NewUser::new("quinn"), &ctx()).unwrap();
     // sole admin: cannot demote, disable or (disabled) delete
-    for e in [ua::set_role(&mut c, "sam", Role::User).unwrap_err(), ua::disable_user(&mut c, "sam").unwrap_err()] {
+    for e in [ua::set_role(&mut c, "morgan", Role::User).unwrap_err(), ua::disable_user(&mut c, "morgan").unwrap_err()] {
         assert_eq!(e.kind, Kind::Conflict);
         assert_eq!(e.details.unwrap()["reason"], "last_admin");
     }
-    ua::set_role(&mut c, "nick", Role::Admin).unwrap();
-    assert_eq!(c.user("nick").unwrap().role, Role::Admin);
-    // now sam can step down, but then nick is the last
-    ua::set_role(&mut c, "sam", Role::User).unwrap();
-    assert!(ua::set_role(&mut c, "nick", Role::User).is_err());
-    assert!(ua::disable_user(&mut c, "nick").is_err());
+    ua::set_role(&mut c, "quinn", Role::Admin).unwrap();
+    assert_eq!(c.user("quinn").unwrap().role, Role::Admin);
+    // now morgan can step down, but then quinn is the last
+    ua::set_role(&mut c, "morgan", Role::User).unwrap();
+    assert!(ua::set_role(&mut c, "quinn", Role::User).is_err());
+    assert!(ua::disable_user(&mut c, "quinn").is_err());
     assert_eq!(ua::set_role(&mut c, "ghost", Role::User).unwrap_err().kind, Kind::NotFound);
     // a disabled admin does not count as an active admin
-    ua::set_role(&mut c, "sam", Role::Admin).unwrap();
-    ua::disable_user(&mut c, "sam").unwrap();
-    assert!(ua::set_role(&mut c, "nick", Role::User).is_err());
+    ua::set_role(&mut c, "morgan", Role::Admin).unwrap();
+    ua::disable_user(&mut c, "morgan").unwrap();
+    assert!(ua::set_role(&mut c, "quinn", Role::User).is_err());
     let mut store = InviteStore::default();
-    assert!(ua::delete_user(&mut c, &mut store, "sam", "sam").is_ok(), "nick stays active admin");
-    assert!(c.user("sam").is_none());
+    assert!(ua::delete_user(&mut c, &mut store, "morgan", "morgan").is_ok(), "quinn stays active admin");
+    assert!(c.user("morgan").is_none());
 }
 
 #[test]
 fn disable_enable_cascade_and_delete() {
     let mut c = cfg_with_admin();
-    ua::create_user(&mut c, &NewUser::new("nick"), &ctx()).unwrap();
-    c.users.iter_mut().find(|u| u.name == "nick").unwrap().password_hash = Some("h".into());
-    let tok = ua::issue_token_by(&mut c, Some("nick"), "nick", "nick-agent", vec![rw("nick")], Some(NOW + 100), true, NOW).unwrap();
+    ua::create_user(&mut c, &NewUser::new("quinn"), &ctx()).unwrap();
+    c.users.iter_mut().find(|u| u.name == "quinn").unwrap().password_hash = Some("h".into());
+    let tok = ua::issue_token_by(&mut c, Some("quinn"), "quinn", "quinn-agent", vec![rw("quinn")], Some(NOW + 100), true, NOW).unwrap();
     assert!(c.authenticate(&tok).is_some());
     let mut store = InviteStore::default();
-    invites::create(&mut store, &c, "nick", InviteKind::ResetPassword, Some("sam"), None, NOW).unwrap();
+    invites::create(&mut store, &c, "quinn", InviteKind::ResetPassword, Some("morgan"), None, NOW).unwrap();
 
-    ua::disable_user(&mut c, "nick").unwrap();
-    assert_eq!(c.user("nick").unwrap().status, UserStatus::Disabled);
+    ua::disable_user(&mut c, "quinn").unwrap();
+    assert_eq!(c.user("quinn").unwrap().status, UserStatus::Disabled);
     assert!(c.authenticate(&tok).is_none(), "token refuses while disabled");
-    assert!(c.session_principal("nick").is_none());
-    ua::disable_user(&mut c, "nick").unwrap(); // idempotent
-    ua::enable_user(&mut c, "nick").unwrap();
+    assert!(c.session_principal("quinn").is_none());
+    ua::disable_user(&mut c, "quinn").unwrap(); // idempotent
+    ua::enable_user(&mut c, "quinn").unwrap();
     assert!(c.authenticate(&tok).is_some());
 
     // delete: needs disabled, exact confirmation
-    assert_eq!(ua::delete_user(&mut c, &mut store, "nick", "nick").unwrap_err().kind, Kind::Conflict);
-    ua::disable_user(&mut c, "nick").unwrap();
-    assert_eq!(ua::delete_user(&mut c, &mut store, "nick", "nic").unwrap_err().kind, Kind::BadRequest);
+    assert_eq!(ua::delete_user(&mut c, &mut store, "quinn", "quinn").unwrap_err().kind, Kind::Conflict);
+    ua::disable_user(&mut c, "quinn").unwrap();
+    assert_eq!(ua::delete_user(&mut c, &mut store, "quinn", "nic").unwrap_err().kind, Kind::BadRequest);
     assert_eq!(ua::delete_user(&mut c, &mut store, "ghost", "ghost").unwrap_err().kind, Kind::NotFound);
-    let rep = ua::delete_user(&mut c, &mut store, "nick", "nick").unwrap();
+    let rep = ua::delete_user(&mut c, &mut store, "quinn", "quinn").unwrap();
     assert_eq!((rep.tokens_removed, rep.invites_removed), (1, 1));
-    assert!(c.user("nick").is_none());
+    assert!(c.user("quinn").is_none());
     assert!(c.tokens.is_empty() && c.token_expiry.is_empty() && c.token_created.is_empty() && c.token_answer_access.is_empty());
     assert!(store.invites.is_empty());
 }
@@ -173,50 +173,50 @@ fn purge_sessions_removes_only_that_user() {
     let d = tmp("sessions");
     let mk = |u: &str| vault::http::Session { user: u.into(), expires_at: vault::config::now_secs() + 1000, last_seen: 0, pw_fp: String::new() };
     let mut m = std::collections::HashMap::new();
-    m.insert("a1".to_string(), mk("nick"));
-    m.insert("a2".to_string(), mk("nick"));
-    m.insert("b1".to_string(), mk("sam"));
+    m.insert("a1".to_string(), mk("quinn"));
+    m.insert("a2".to_string(), mk("quinn"));
+    m.insert("b1".to_string(), mk("morgan"));
     vault::auth::save_sessions(&d, &m);
-    assert_eq!(ua::purge_sessions(&d, "nick"), 2);
+    assert_eq!(ua::purge_sessions(&d, "quinn"), 2);
     let left = vault::auth::load_sessions(&d);
     assert_eq!(left.len(), 1);
     assert!(left.contains_key("b1"));
-    assert_eq!(ua::purge_sessions(&d, "nick"), 0);
+    assert_eq!(ua::purge_sessions(&d, "quinn"), 0);
 }
 
 #[test]
 fn tokens_issue_list_revoke() {
     let mut c = cfg_with_admin();
-    ua::create_user(&mut c, &NewUser::new("nick"), &ctx()).unwrap();
-    let t = ua::issue_token_by(&mut c, Some("nick"), "nick", "L", vec![rw("nick/sub")], None, false, NOW).unwrap();
+    ua::create_user(&mut c, &NewUser::new("quinn"), &ctx()).unwrap();
+    let t = ua::issue_token_by(&mut c, Some("quinn"), "quinn", "L", vec![rw("quinn/sub")], None, false, NOW).unwrap();
     assert!(t.starts_with("vault_at_") && t.len() > 40);
     assert_eq!(c.tokens[0].sha256, vault::config::hash_token(&t));
     assert!(!format!("{:?}", ua::list_tokens(&c, None)).contains(&t), "list never shows the token");
     // duplicate label, unknown user, exceeding the user, disabled user
-    assert_eq!(ua::issue_token(&mut c, "nick", "L", vec![], None, false, NOW).unwrap_err().kind, Kind::Conflict);
+    assert_eq!(ua::issue_token(&mut c, "quinn", "L", vec![], None, false, NOW).unwrap_err().kind, Kind::Conflict);
     assert_eq!(ua::issue_token(&mut c, "ghost", "M", vec![], None, false, NOW).unwrap_err().kind, Kind::NotFound);
-    let e = ua::issue_token(&mut c, "nick", "M", vec![rw("other")], None, false, NOW).unwrap_err();
-    assert_eq!(e.message, "user 'nick' does not have readwrite on 'other'; a token cannot exceed its user");
-    let ro = Grant { folder: "nick".into(), access: Access::Read };
-    assert!(ua::issue_token_by(&mut c, Some("nick"), "nick", "M", vec![ro], None, false, NOW).is_ok());
-    ua::issue_token_by(&mut c, Some("nick"), "nick", "A", vec![], Some(NOW + 5), true, NOW).unwrap();
-    let info = ua::list_tokens(&c, Some("nick"));
+    let e = ua::issue_token(&mut c, "quinn", "M", vec![rw("other")], None, false, NOW).unwrap_err();
+    assert_eq!(e.message, "user 'quinn' does not have readwrite on 'other'; a token cannot exceed its user");
+    let ro = Grant { folder: "quinn".into(), access: Access::Read };
+    assert!(ua::issue_token_by(&mut c, Some("quinn"), "quinn", "M", vec![ro], None, false, NOW).is_ok());
+    ua::issue_token_by(&mut c, Some("quinn"), "quinn", "A", vec![], Some(NOW + 5), true, NOW).unwrap();
+    let info = ua::list_tokens(&c, Some("quinn"));
     assert_eq!(info.len(), 3);
     let a = info.iter().find(|i| i.label == "A").unwrap();
     assert!(a.answer_access && a.expires_at == Some(NOW + 5) && a.created_at == Some(NOW));
-    assert!(ua::list_tokens(&c, Some("sam")).is_empty());
-    assert_eq!(ua::revoke_token(&mut c, "A").unwrap(), "nick");
+    assert!(ua::list_tokens(&c, Some("morgan")).is_empty());
+    assert_eq!(ua::revoke_token(&mut c, "A").unwrap(), "quinn");
     assert!(!c.token_answer_access.contains("A") && !c.token_expiry.contains_key("A"));
     assert_eq!(ua::revoke_token(&mut c, "A").unwrap_err().message, "no token 'A'");
-    assert_eq!(ua::revoke_user_tokens(&mut c, "nick"), 2);
-    ua::disable_user(&mut c, "nick").unwrap();
-    assert_eq!(ua::issue_token(&mut c, "nick", "Z", vec![], None, false, NOW).unwrap_err().kind, Kind::Conflict);
+    assert_eq!(ua::revoke_user_tokens(&mut c, "quinn"), 2);
+    ua::disable_user(&mut c, "quinn").unwrap();
+    assert_eq!(ua::issue_token(&mut c, "quinn", "Z", vec![], None, false, NOW).unwrap_err().kind, Kind::Conflict);
 }
 
 #[test]
 fn bulk_parse_lines() {
-    let u = ua::parse_bulk_line(r#"nick role=owner display="Bob S" grant=projects/a:read grant=shared:readwrite:delegate quota=50 home=no"#).unwrap();
-    assert_eq!(u.name, "nick");
+    let u = ua::parse_bulk_line(r#"quinn role=owner display="Bob S" grant=projects/a:read grant=shared:readwrite:delegate quota=50 home=no"#).unwrap();
+    assert_eq!(u.name, "quinn");
     assert_eq!(u.role, Role::Admin);
     assert_eq!(u.display_name.as_deref(), Some("Bob S"));
     assert_eq!(u.quota_mb, Some(50));
@@ -232,7 +232,7 @@ fn bulk_parse_lines() {
 fn bulk_dry_run_commit_and_all_or_nothing() {
     let mut c = cfg_with_admin();
     let mut store = InviteStore::default();
-    let text = "# new people\n\nnick grant=a:read\nmia role=member display=\"Mia M\" quota=10\n";
+    let text = "# new people\n\nquinn grant=a:read\nmia role=member display=\"Mia M\" quota=10\n";
 
     let dry = ua::bulk_create(&mut c, &mut store, text, &ctx(), true, None).unwrap();
     assert!(dry.dry_run && dry.all_ok() && !dry.committed);
@@ -242,7 +242,7 @@ fn bulk_dry_run_commit_and_all_or_nothing() {
     assert!(store.invites.is_empty());
 
     // one bad line: nothing committed, errors per line
-    let bad = ua::bulk_create(&mut c, &mut store, "ok1\nsam\nok2 role=king\nok1\n", &ctx(), false, None).unwrap();
+    let bad = ua::bulk_create(&mut c, &mut store, "ok1\nmorgan\nok2 role=king\nok1\n", &ctx(), false, None).unwrap();
     assert!(!bad.committed);
     assert_eq!(bad.lines.len(), 4);
     assert!(bad.lines[0].ok() && !bad.lines[1].ok() && !bad.lines[2].ok());
@@ -274,17 +274,17 @@ fn bulk_dry_run_commit_and_all_or_nothing() {
 #[test]
 fn invite_create_redeem_single_use_expiry_revoke() {
     let mut c = cfg_with_admin();
-    ua::create_user(&mut c, &NewUser::new("nick"), &ctx()).unwrap();
+    ua::create_user(&mut c, &NewUser::new("quinn"), &ctx()).unwrap();
     let mut s = InviteStore::default();
 
     // kind must fit the account; disabled users and bad ttl refused
-    assert!(invites::create(&mut s, &c, "nick", InviteKind::ResetPassword, None, None, NOW).is_err());
+    assert!(invites::create(&mut s, &c, "quinn", InviteKind::ResetPassword, None, None, NOW).is_err());
     assert!(invites::create(&mut s, &c, "ghost", InviteKind::SetPassword, None, None, NOW).is_err());
-    assert!(invites::create(&mut s, &c, "nick", InviteKind::SetPassword, None, Some(0), NOW).is_err());
-    assert!(invites::create(&mut s, &c, "nick", InviteKind::SetPassword, None, Some(337), NOW).is_err());
+    assert!(invites::create(&mut s, &c, "quinn", InviteKind::SetPassword, None, Some(0), NOW).is_err());
+    assert!(invites::create(&mut s, &c, "quinn", InviteKind::SetPassword, None, Some(337), NOW).is_err());
     assert!(s.invites.is_empty());
 
-    let i = invites::create(&mut s, &c, "nick", InviteKind::SetPassword, Some("sam"), None, NOW).unwrap();
+    let i = invites::create(&mut s, &c, "quinn", InviteKind::SetPassword, Some("morgan"), None, NOW).unwrap();
     assert_eq!(i.expires_at, NOW + 72 * 3600, "default 72 h from [user_settings]");
     let (id, secret) = i.token.split_once('.').unwrap();
     assert_eq!(id, i.id);
@@ -302,31 +302,31 @@ fn invite_create_redeem_single_use_expiry_revoke() {
         let e = invites::redeem(&mut s, &mut c, t, "long enough pw", NOW).unwrap_err();
         assert_eq!((e.kind, e.message.as_str()), (Kind::NotFound, uniform.as_str()), "{t}");
     }
-    assert!(c.user("nick").unwrap().password_hash.is_none());
+    assert!(c.user("quinn").unwrap().password_hash.is_none());
 
     let user = invites::redeem(&mut s, &mut c, &i.token, "long enough pw", NOW + 10).unwrap();
-    assert_eq!(user, "nick");
-    let h = c.user("nick").unwrap().password_hash.clone().unwrap();
+    assert_eq!(user, "quinn");
+    let h = c.user("quinn").unwrap().password_hash.clone().unwrap();
     assert!(h.starts_with("$argon2id$") && !h.contains("long enough pw"));
     assert!(vault::auth::verify_password(&h, "long enough pw"));
     assert_eq!(s.invites[0].used_at, Some(NOW + 10));
     // single use
     assert_eq!(invites::redeem(&mut s, &mut c, &i.token, "another long pw", NOW + 11).unwrap_err().message, uniform);
-    assert!(vault::auth::verify_password(c.user("nick").unwrap().password_hash.as_ref().unwrap(), "long enough pw"));
+    assert!(vault::auth::verify_password(c.user("quinn").unwrap().password_hash.as_ref().unwrap(), "long enough pw"));
     assert_eq!(invites::revoke(&mut s, &i.id, NOW).unwrap_err().kind, Kind::Conflict);
 
     // reset kind now fits, replaces the hash
-    let r = invites::create(&mut s, &c, "nick", InviteKind::ResetPassword, None, Some(1), NOW).unwrap();
+    let r = invites::create(&mut s, &c, "quinn", InviteKind::ResetPassword, None, Some(1), NOW).unwrap();
     invites::redeem(&mut s, &mut c, &r.token, "brand new pass", NOW + 1).unwrap();
-    assert!(vault::auth::verify_password(c.user("nick").unwrap().password_hash.as_ref().unwrap(), "brand new pass"));
+    assert!(vault::auth::verify_password(c.user("quinn").unwrap().password_hash.as_ref().unwrap(), "brand new pass"));
 
     // expiry (also at the exact second)
-    let e = invites::create(&mut s, &c, "nick", InviteKind::ResetPassword, None, Some(1), NOW).unwrap();
+    let e = invites::create(&mut s, &c, "quinn", InviteKind::ResetPassword, None, Some(1), NOW).unwrap();
     assert_eq!(invites::redeem(&mut s, &mut c, &e.token, "yet another pw", NOW + 3600).unwrap_err().message, uniform);
     assert_eq!(s.invites.iter().find(|x| x.id == e.id).unwrap().state(NOW + 3600), InviteState::Expired);
 
     // revoke (idempotent), then unusable
-    let v = invites::create(&mut s, &c, "nick", InviteKind::ResetPassword, None, None, NOW).unwrap();
+    let v = invites::create(&mut s, &c, "quinn", InviteKind::ResetPassword, None, None, NOW).unwrap();
     invites::revoke(&mut s, &v.id, NOW).unwrap();
     invites::revoke(&mut s, &v.id, NOW + 5).unwrap();
     assert_eq!(s.invites.iter().find(|x| x.id == v.id).unwrap().revoked_at, Some(NOW));
@@ -334,7 +334,7 @@ fn invite_create_redeem_single_use_expiry_revoke() {
     assert_eq!(invites::revoke(&mut s, "inv_nope", NOW).unwrap_err().kind, Kind::NotFound);
 
     // a disabled user cannot redeem
-    let d = invites::create(&mut s, &c, "nick", InviteKind::ResetPassword, None, None, NOW).unwrap();
+    let d = invites::create(&mut s, &c, "quinn", InviteKind::ResetPassword, None, None, NOW).unwrap();
     ua::create_user(&mut c, &NewUser::new("mia"), &ctx()).unwrap();
     let m = invites::create(&mut s, &c, "mia", InviteKind::SetPassword, None, None, NOW).unwrap();
     ua::disable_user(&mut c, "mia").unwrap();
@@ -351,9 +351,9 @@ fn invite_create_redeem_single_use_expiry_revoke() {
 fn min_password_len_follows_config() {
     let mut c = cfg_with_admin();
     c.user_settings.min_password_len = 12;
-    ua::create_user(&mut c, &NewUser::new("nick"), &ctx()).unwrap();
+    ua::create_user(&mut c, &NewUser::new("quinn"), &ctx()).unwrap();
     let mut s = InviteStore::default();
-    let i = invites::create(&mut s, &c, "nick", InviteKind::SetPassword, None, None, NOW).unwrap();
+    let i = invites::create(&mut s, &c, "quinn", InviteKind::SetPassword, None, None, NOW).unwrap();
     assert!(invites::redeem(&mut s, &mut c, &i.token, "elevenchars", NOW).is_err());
     assert!(invites::redeem(&mut s, &mut c, &i.token, "twelve chars", NOW).is_ok());
 }
@@ -363,10 +363,10 @@ fn invite_store_file_roundtrip_mode_and_prune() {
     use std::os::unix::fs::PermissionsExt;
     let d = tmp("invites");
     let mut c = cfg_with_admin();
-    ua::create_user(&mut c, &NewUser::new("nick"), &ctx()).unwrap();
+    ua::create_user(&mut c, &NewUser::new("quinn"), &ctx()).unwrap();
     let mut s = InviteStore::load(&d).unwrap();
     assert!(s.invites.is_empty());
-    let i = invites::create(&mut s, &c, "nick", InviteKind::SetPassword, Some("sam"), None, NOW).unwrap();
+    let i = invites::create(&mut s, &c, "quinn", InviteKind::SetPassword, Some("morgan"), None, NOW).unwrap();
     s.save(&d).unwrap();
     let path = InviteStore::path(&d);
     assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
@@ -387,36 +387,36 @@ fn invite_store_file_roundtrip_mode_and_prune() {
 #[test]
 fn list_users_summary() {
     let mut c = cfg_with_admin();
-    ua::create_user(&mut c, &NewUser::new("nick"), &ctx()).unwrap();
+    ua::create_user(&mut c, &NewUser::new("quinn"), &ctx()).unwrap();
     let mut s = InviteStore::default();
-    invites::create(&mut s, &c, "nick", InviteKind::SetPassword, None, None, NOW).unwrap();
-    ua::issue_token_by(&mut c, Some("nick"), "nick", "t", vec![], None, false, NOW).unwrap();
+    invites::create(&mut s, &c, "quinn", InviteKind::SetPassword, None, None, NOW).unwrap();
+    ua::issue_token_by(&mut c, Some("quinn"), "quinn", "t", vec![], None, false, NOW).unwrap();
     let l = ua::list_users(&c, &s, NOW);
-    let n = l.iter().find(|u| u.name == "nick").unwrap();
+    let n = l.iter().find(|u| u.name == "quinn").unwrap();
     assert_eq!((n.open_invites, n.tokens, n.grants, n.has_password), (1, 1, 1, false));
-    assert!(l.iter().find(|u| u.name == "sam").unwrap().has_password);
-    assert_eq!(ua::list_users(&c, &s, NOW + 100 * 3600).iter().find(|u| u.name == "nick").unwrap().open_invites, 0);
+    assert!(l.iter().find(|u| u.name == "morgan").unwrap().has_password);
+    assert_eq!(ua::list_users(&c, &s, NOW + 100 * 3600).iter().find(|u| u.name == "quinn").unwrap().open_invites, 0);
 }
 
 #[test]
 fn profile_setters() {
     let mut c = cfg_with_admin();
-    ua::set_display_name(&mut c, "sam", Some("Alice S")).unwrap();
-    assert_eq!(c.user("sam").unwrap().display_name.as_deref(), Some("Alice S"));
-    assert!(ua::set_display_name(&mut c, "sam", Some("bad\u{7}")).is_err());
-    ua::set_display_name(&mut c, "sam", None).unwrap();
-    ua::set_quota(&mut c, "sam", Some(0)).unwrap();
-    assert_eq!(c.user("sam").unwrap().quota_mb, Some(0));
-    ua::set_quota(&mut c, "sam", None).unwrap();
+    ua::set_display_name(&mut c, "morgan", Some("Alice S")).unwrap();
+    assert_eq!(c.user("morgan").unwrap().display_name.as_deref(), Some("Alice S"));
+    assert!(ua::set_display_name(&mut c, "morgan", Some("bad\u{7}")).is_err());
+    ua::set_display_name(&mut c, "morgan", None).unwrap();
+    ua::set_quota(&mut c, "morgan", Some(0)).unwrap();
+    assert_eq!(c.user("morgan").unwrap().quota_mb, Some(0));
+    ua::set_quota(&mut c, "morgan", None).unwrap();
     assert_eq!(ua::set_quota(&mut c, "ghost", None).unwrap_err().kind, Kind::NotFound);
-    ua::set_password_hash(&mut c, "sam", "new".into()).unwrap();
+    ua::set_password_hash(&mut c, "morgan", "new".into()).unwrap();
     assert_eq!(ua::set_password_hash(&mut c, "ghost", "x".into()).unwrap_err().message, "no user 'ghost'");
     // config roundtrip keeps what A1 writes
     let d = tmp("roundtrip");
-    ua::set_grant(&mut c, "sam", "a/b", Access::Read, true, false).unwrap();
+    ua::set_grant(&mut c, "morgan", "a/b", Access::Read, true, false).unwrap();
     c.save(&d.join("vault.toml")).unwrap();
     let back = Config::load(&d.join("vault.toml")).unwrap();
-    assert_eq!(back.user("sam").unwrap().delegate, c.user("sam").unwrap().delegate);
+    assert_eq!(back.user("morgan").unwrap().delegate, c.user("morgan").unwrap().delegate);
 }
 
 #[test]
@@ -424,7 +424,7 @@ fn idempotency_store() {
     let d = tmp("idem");
     let mut s = ua::IdempotencyStore::load(&d);
     assert!(s.is_empty());
-    let req = json!({"name": "nick"});
+    let req = json!({"name": "quinn"});
     assert_eq!(s.check("k1", &req, NOW), Replay::Fresh);
     let result = json!({"ok": true, "invite_id": "inv_1", "link": null, "secret_already_shown": true});
     s.put("k1", &req, result.clone(), NOW);

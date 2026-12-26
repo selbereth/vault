@@ -22,9 +22,13 @@ services:
       # vault.toml at first start only. Without it one visitor can rate-limit everybody and the audit
       # log names the proxy. Measure it (see docs/BROTHER-SETUP.md) before relying on it. Never a wide range.
       VAULT_TRUST_PROXY: "172.18.0.1/32"
+      # Hook secrets are sealed with a key read from this file. Keep it OUT of the data volume
+      # (see docs/HOOKS.md). Create it once with 32 random bytes, mode 600, and back it up somewhere else.
+      VAULT_SECRET_KEY_FILE: /run/secrets/vault-hook-key
 
     volumes:
       - vault-data:/data                       # everything: config, keys, notes, audit log (SECRET)
+      - ./vault-hook.key:/run/secrets/vault-hook-key:ro   # the hook secret key, separate from the data (docs/HOOKS.md)
 
     # Loopback only: your TLS reverse proxy (or a tunnel running on this machine) talks to it.
     ports:

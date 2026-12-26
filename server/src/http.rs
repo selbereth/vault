@@ -295,6 +295,8 @@ pub fn app_with_state(data_dir: &Path, clock: Arc<dyn Clock>) -> Result<(Router,
         .merge(crate::admin_view::routes())
         .merge(crate::access::view::routes())
         .merge(crate::shares_view::routes())
+        .merge(crate::hooks_view::routes())
+        .merge(crate::schemas_view::routes())
         .merge(peer::router(state.clone()))
         .layer(small)
         .layer(middleware::from_fn_with_state(state.clone(), hardening))

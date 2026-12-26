@@ -164,14 +164,14 @@ async fn scope_cannot_exceed_the_users_grants() {
 #[tokio::test]
 async fn limited_user_sees_only_his_folders_in_the_picker() {
     let dir = web_setup("wt_picker");
-    add_user(&dir, "wtnick", r#"{ folder = "shared/nick", access = "readwrite" }"#);
+    add_user(&dir, "wtnick", r#"{ folder = "shared/quinn", access = "readwrite" }"#);
     let app = vault::http::app(&dir).unwrap();
     let n = login(&app, "wtnick", PW, "10.23.0.1").await;
     let page = send(&app, "GET", "/account", &[common::cookie_header(&n)], "").await;
     assert_eq!(page.status, StatusCode::OK);
-    assert!(page.body.contains("<h2>Tokens</h2>") && page.body.contains("value=\"shared/nick\""), "{}", page.body);
+    assert!(page.body.contains("<h2>Tokens</h2>") && page.body.contains("value=\"shared/quinn\""), "{}", page.body);
     // The free-text field's example text mentions a folder; leave it out of the leak check.
-    let picker = page.body.replace("sam/projects/demo", "");
+    let picker = page.body.replace("morgan/projects/demo", "");
     assert!(!picker.contains("projects/") && !picker.contains("secret/") && !picker.contains("value=\"shared\""), "{}", page.body);
     assert_eq!(page.body.matches("name=\"folder\"").count(), 1);
     for o in ["7 days", "30 days", "90 days (default)", "1 year", "Never expires"] {

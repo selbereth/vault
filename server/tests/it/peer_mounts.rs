@@ -1,7 +1,7 @@
 //! F9: `@alias/path` mounts for local agents (PROTOCOL 5, 6, 8, 16.2).
 //!
 //! Two in-process servers on 127.0.0.1:0: the OWNER (real router, notes on disk, a peer grant for
-//! `sam@alice-host.example`) and the GRANTEE (real router, agent tokens, the owner as peer `bob`).
+//! `morgan@alice-host.example`) and the GRANTEE (real router, agent tokens, the owner as peer `bob`).
 //! Temp dirs only, no outward network, never a live vault.
 
 use std::{
@@ -26,7 +26,7 @@ use tower::ServiceExt;
 
 static N: AtomicU32 = AtomicU32::new(0);
 pub const GRANTEE_HOST: &str = "alice-host.example";
-pub const SAM: &str = "sam@alice-host.example";
+pub const MORGAN: &str = "morgan@alice-host.example";
 const T_SCOPED: &str = "scoped-token-read-infinity-0123456789";
 const T_RW: &str = "rw-token-infinity-0123456789";
 const T_ALL: &str = "root-read-token-0123456789";
@@ -54,7 +54,7 @@ async fn serve(app: Router) -> String {
     host
 }
 
-/// `grant_access`: what the owner grants `sam@alice-host.example` on `projects/demo/`.
+/// `grant_access`: what the owner grants `morgan@alice-host.example` on `projects/demo/`.
 async fn pair(label: &str, grant_access: Access) -> Pair {
     let owner_dir = tmp(&format!("{label}-owner"));
     let grantee_dir = tmp(&format!("{label}-grantee"));
@@ -75,11 +75,11 @@ async fn pair(label: &str, grant_access: Access) -> Pair {
     reg.approve(GRANTEE_HOST, "test", now - 90).unwrap();
     reg.save(&owner_dir).unwrap();
     let mut g = PeerGrants::load(&owner_dir).unwrap();
-    g.add(SAM, "projects/demo", grant_access, "root", now, None).unwrap();
+    g.add(MORGAN, "projects/demo", grant_access, "root", now, None).unwrap();
     g.save(&owner_dir).unwrap();
     let owner_host = serve(vault::http::app(&owner_dir).unwrap()).await;
 
-    // The grantee: user sam, three agent tokens, the owner as active peer `bob`.
+    // The grantee: user morgan, three agent tokens, the owner as active peer `bob`.
     fs::write(
         grantee_dir.join("vault.toml"),
         format!(
@@ -88,24 +88,24 @@ allow_http_loopback = true
 host = "{GRANTEE_HOST}"
 
 [[users]]
-name = "sam"
+name = "morgan"
 grants = [{{ folder = "", access = "readwrite" }}]
 
 [[tokens]]
 label = "scoped"
-user = "sam"
+user = "morgan"
 sha256 = "{a}"
 grants = [{{ folder = "@bob/projects/demo", access = "read" }}]
 
 [[tokens]]
 label = "rw"
-user = "sam"
+user = "morgan"
 sha256 = "{b}"
 grants = [{{ folder = "@bob/projects/demo", access = "readwrite" }}]
 
 [[tokens]]
 label = "all"
-user = "sam"
+user = "morgan"
 sha256 = "{c}"
 grants = [{{ folder = "", access = "read" }}]
 "#,
@@ -225,11 +225,11 @@ async fn list_search_write_edit_move_delete_forward_with_the_prefix_rewritten() 
     // New note (checksum defaults to `absent`), author stamped by the owner from the acting user.
     let (s, v) = call(&p.grantee, T_RW, "write", json!({ "path": "@bob/projects/demo/n.md", "content": "# N\nfresh\n" })).await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(v["author"], SAM);
+    assert_eq!(v["author"], MORGAN);
     assert_eq!(fs::read_to_string(p.owner_dir.join("notes/projects/demo/n.md")).unwrap(), "# N\nfresh\n");
     assert!(!p.grantee_dir.join("notes/@bob").exists(), "nothing is copied into the local tree");
     let (_, r) = call(&p.grantee, T_RW, "read", json!({ "path": "@bob/projects/demo/n.md" })).await;
-    assert_eq!(r["last_edited_by"], SAM, "{r}");
+    assert_eq!(r["last_edited_by"], MORGAN, "{r}");
     // Writing it again without a checksum conflicts.
     let (s, v) = call(&p.grantee, T_RW, "write", json!({ "path": "@bob/projects/demo/n.md", "content": "again" })).await;
     assert_eq!(s, 409, "{v}");

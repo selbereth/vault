@@ -119,7 +119,7 @@ fn push_grant(user: &mut User, folder: String, access: Access, delegate: bool) {
 }
 
 /// True when `name` equals an existing user name ignoring ASCII case. The one uniqueness rule for
-/// every creation path (admin page, bulk, CLI, MCP, name-less invite): `Alice` and `sam` must not
+/// every creation path (admin page, bulk, CLI, MCP, name-less invite): `Alice` and `morgan` must not
 /// both exist (they would share a home folder on a case-insensitive disk and confuse people).
 /// Login and lookup (`Config::user`) stay exact.
 pub fn name_taken(cfg: &Config, name: &str) -> bool {

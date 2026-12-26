@@ -20,7 +20,7 @@ use serde_json::json;
 use crate::{
     config::{Config, FieldKind, NoteSchema, SchemaField},
     error::{Result, VaultError},
-    note, paths, util,
+    note, paths, schemas, util,
 };
 use std::path::Path;
 
@@ -65,7 +65,7 @@ pub fn check_default(f: &SchemaField, v: &str) -> std::result::Result<(), String
 
 /// The schema that applies to `path` (longest folder prefix). `schemas` empty means the built-in
 /// default.
-fn pick(schemas: &[NoteSchema], path: &str) -> Option<NoteSchema> {
+pub(crate) fn pick(schemas: &[NoteSchema], path: &str) -> Option<NoteSchema> {
     schemas.iter().filter(|s| paths::covers(&s.folder, path)).max_by_key(|s| s.folder.len()).cloned()
 }
 
@@ -154,7 +154,39 @@ pub fn check_write(path: &str, content: &str, author: &str) -> Result<Option<Str
 /// of the server denies access in that case anyway.
 pub fn check_write_in(data_dir: &Path, path: &str, content: &str, author: &str) -> Result<Option<String>> {
     let cfg = Config::load(&data_dir.join("vault.toml")).unwrap_or_default();
-    check_with(&cfg.note_schema, path, content, author, &today())
+    check_layered(data_dir, &cfg, path, content, author, &today())
+}
+
+/// Server rules first, then the owner's own rules for the home (docs/USER-NOTE-SCHEMAS.md). The
+/// owner's rule only adds requirements: names the server enforces are skipped for it. A failure
+/// of the owner's rule names the field to a writer who is not the owner.
+pub fn check_layered(data_dir: &Path, cfg: &Config, path: &str, content: &str, author: &str, today: &str) -> Result<Option<String>> {
+    let owned = schemas::rule_for(data_dir, cfg, path)?;
+    let server = check_with(&cfg.note_schema, path, content, author, today)?;
+    let Some((owner, rule)) = owned else { return Ok(server) };
+    let rule = schemas::without_server_names(rule, pick(&cfg.note_schema, path).as_ref());
+    let base = server.as_deref().unwrap_or(content);
+    match check_with(std::slice::from_ref(&rule), path, base, author, today) {
+        Ok(Some(out)) => Ok(Some(out)),
+        Ok(None) => Ok(server),
+        Err(e) if author == owner => Err(e),
+        Err(e) => Err(schemas::redact(e, &rule.folder)),
+    }
+}
+
+/// A note moved into a folder with the owner's rules must already meet them: it is not changed
+/// by the move (a moved note cannot be completed on the way). Nothing to do without such a rule.
+pub fn check_move_in(data_dir: &Path, path: &str, bytes: &[u8], author: &str) -> Result<()> {
+    let cfg = Config::load(&data_dir.join("vault.toml")).unwrap_or_default();
+    if schemas::rule_for(data_dir, &cfg, path)?.is_none() {
+        return Ok(());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| VaultError::bad_request("the note does not meet the rules for that folder; write it there first"))?;
+    match check_layered(data_dir, &cfg, path, text, author, &today()) {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(VaultError::bad_request("the note does not meet the rules for that folder; write it there first")),
+        Err(e) => Err(e),
+    }
 }
 
 fn today() -> String {

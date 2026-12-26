@@ -46,8 +46,8 @@ async fn srv(label: &str) -> Srv {
     fs::write(
         dir.join("vault.toml"),
         format!(
-            "[peer]\nallow_http_loopback = true\n\n[[users]]\nname = \"root\"\nrole = \"admin\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[users]]\nname = \"sam\"\n\n\
-             [[tokens]]\nlabel = \"root\"\nuser = \"root\"\nsha256 = \"{}\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[tokens]]\nlabel = \"sam\"\nuser = \"sam\"\nsha256 = \"{}\"\n",
+            "[peer]\nallow_http_loopback = true\n\n[[users]]\nname = \"root\"\nrole = \"admin\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[users]]\nname = \"morgan\"\n\n\
+             [[tokens]]\nlabel = \"root\"\nuser = \"root\"\nsha256 = \"{}\"\ngrants = [{{ folder = \"\", access = \"readwrite\" }}]\n\n[[tokens]]\nlabel = \"morgan\"\nuser = \"morgan\"\nsha256 = \"{}\"\n",
             hash_token(ADMIN),
             hash_token(USER)
         ),
@@ -346,7 +346,7 @@ async fn alias_that_names_a_local_user_is_refused_before_contacting_the_peer() {
     let a = srv("a").await;
     let b = srv("b").await;
     let (invite, fp_a) = a.invite().await;
-    let (s, v) = b.admin("POST", "/v1/admin/peers/accept", json!({"invite": invite, "fingerprint": fp_a, "alias": "sam"})).await;
+    let (s, v) = b.admin("POST", "/v1/admin/peers/accept", json!({"invite": invite, "fingerprint": fp_a, "alias": "morgan"})).await;
     assert_eq!(s, 409, "{v}");
     assert_eq!(a.registry().invites.len(), 1);
     assert!(b.registry().peers.is_empty());

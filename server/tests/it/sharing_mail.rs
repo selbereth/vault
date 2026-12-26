@@ -1,5 +1,5 @@
-//! S34: mail by share. Alice shares a `to-nick` folder in her home with nick; nick reads it at
-//! `@alice/to-nick/...`, cannot write there, and a third user cannot read it.
+//! S34: mail by share. Alice shares a `to-quinn` folder in her home with quinn; quinn reads it at
+//! `@alice/to-quinn/...`, cannot write there, and a third user cannot read it.
 use crate::common;
 
 use std::fs;
@@ -14,10 +14,10 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 use vault::config::hash_token;
 
-const NICK: &str = "nick-mail-sharing-token-0001";
+const QUINN: &str = "quinn-mail-sharing-token-0001";
 const ALICE: &str = "alice-mail-sharing-token-0001";
 const ANN: &str = "ann-mail-sharing-token-0001";
-const SAM: &str = "sam-mail-sharing-admin-0001";
+const MORGAN: &str = "morgan-mail-sharing-admin-0001";
 
 fn fixture(name: &str) -> Router {
     let dir = test_root().join(format!("s34-{name}"));
@@ -26,13 +26,13 @@ fn fixture(name: &str) -> Router {
     let cfg = format!(
         r#"
 [[users]]
-name = "sam"
+name = "morgan"
 role = "admin"
 grants = [{{ folder = "", access = "readwrite" }}]
 
 [[users]]
-name = "nick"
-grants = [{{ folder = "nick", access = "readwrite" }}]
+name = "quinn"
+grants = [{{ folder = "quinn", access = "readwrite" }}]
 
 [[users]]
 name = "alice"
@@ -43,16 +43,16 @@ name = "ann"
 grants = [{{ folder = "ann", access = "readwrite" }}]
 
 [[tokens]]
-label = "sam"
-user = "sam"
+label = "morgan"
+user = "morgan"
 sha256 = "{s}"
 grants = [{{ folder = "", access = "readwrite" }}]
 
 [[tokens]]
-label = "nick"
-user = "nick"
+label = "quinn"
+user = "quinn"
 sha256 = "{n}"
-grants = [{{ folder = "nick", access = "readwrite" }}]
+grants = [{{ folder = "quinn", access = "readwrite" }}]
 
 [[tokens]]
 label = "alice"
@@ -66,13 +66,13 @@ user = "ann"
 sha256 = "{a}"
 grants = [{{ folder = "ann", access = "readwrite" }}]
 "#,
-        s = hash_token(SAM),
-        n = hash_token(NICK),
+        s = hash_token(MORGAN),
+        n = hash_token(QUINN),
         a = hash_token(ANN),
         al = hash_token(ALICE),
     );
     fs::write(dir.join("vault.toml"), cfg).unwrap();
-    seed(&dir, "alice/to-nick/hello.md", "mail for nick\n");
+    seed(&dir, "alice/to-quinn/hello.md", "mail for quinn\n");
     seed(&dir, "alice/private/diary.md", "alice diary\n");
     vault::http::app(&dir).unwrap()
 }
@@ -103,42 +103,42 @@ async fn tool(app: &Router, token: &str, name: &str, args: Value) -> (bool, Valu
 #[tokio::test]
 async fn mail_folder_shared_with_one_person_reads_only_for_that_person() {
     let app = fixture("mail");
-    let (err, r) = tool(&app, ALICE, "share_with", json!({"path": "alice/to-nick", "with": "nick"})).await;
+    let (err, r) = tool(&app, ALICE, "share_with", json!({"path": "alice/to-quinn", "with": "quinn"})).await;
     assert!(!err, "{r}");
 
-    // Bob reads the mail at @alice/to-nick/...
-    let (err, r) = tool(&app, NICK, "read", json!({"path": "@alice/to-nick/hello.md"})).await;
+    // Bob reads the mail at @alice/to-quinn/...
+    let (err, r) = tool(&app, QUINN, "read", json!({"path": "@alice/to-quinn/hello.md"})).await;
     assert!(!err, "{r}");
-    assert!(r.to_string().contains("mail for nick"), "{r}");
-    let (_, m) = tool(&app, NICK, "shared_with_me", json!({})).await;
-    assert!(m.to_string().contains("@alice/to-nick"), "{m}");
+    assert!(r.to_string().contains("mail for quinn"), "{r}");
+    let (_, m) = tool(&app, QUINN, "shared_with_me", json!({})).await;
+    assert!(m.to_string().contains("@alice/to-quinn"), "{m}");
 
-    // Read-only: nick cannot write, edit or delete there, and nothing changed on disk.
-    let (err, r) = tool(&app, NICK, "write", json!({"path": "@alice/to-nick/reply.md", "content": "hi\n"})).await;
-    assert!(err, "nick must not write into alice's folder: {r}");
-    let (err, r) = tool(&app, NICK, "write", json!({"path": "@alice/to-nick/hello.md", "content": "changed\n"})).await;
+    // Read-only: quinn cannot write, edit or delete there, and nothing changed on disk.
+    let (err, r) = tool(&app, QUINN, "write", json!({"path": "@alice/to-quinn/reply.md", "content": "hi\n"})).await;
+    assert!(err, "quinn must not write into alice's folder: {r}");
+    let (err, r) = tool(&app, QUINN, "write", json!({"path": "@alice/to-quinn/hello.md", "content": "changed\n"})).await;
     assert!(err, "{r}");
-    let (err, r) = tool(&app, NICK, "delete", json!({"path": "@alice/to-nick/hello.md"})).await;
+    let (err, r) = tool(&app, QUINN, "delete", json!({"path": "@alice/to-quinn/hello.md"})).await;
     assert!(err, "{r}");
-    let (err, r) = tool(&app, ALICE, "read", json!({"path": "alice/to-nick/hello.md"})).await;
-    assert!(!err && r.to_string().contains("mail for nick"), "{r}");
-    let (err, r) = tool(&app, ALICE, "read", json!({"path": "alice/to-nick/reply.md"})).await;
+    let (err, r) = tool(&app, ALICE, "read", json!({"path": "alice/to-quinn/hello.md"})).await;
+    assert!(!err && r.to_string().contains("mail for quinn"), "{r}");
+    let (err, r) = tool(&app, ALICE, "read", json!({"path": "alice/to-quinn/reply.md"})).await;
     assert!(err, "no reply file may exist: {r}");
 
-    // The rest of alice's home stays closed to nick.
-    for p in ["@alice/private/diary.md", "alice/to-nick/hello.md", "alice/private/diary.md"] {
-        let (err, r) = tool(&app, NICK, "read", json!({"path": p})).await;
+    // The rest of alice's home stays closed to quinn.
+    for p in ["@alice/private/diary.md", "alice/to-quinn/hello.md", "alice/private/diary.md"] {
+        let (err, r) = tool(&app, QUINN, "read", json!({"path": p})).await;
         assert!(err || !r.to_string().contains("alice diary"), "{p}: {r}");
-        if p.starts_with("alice/to-nick") {
-            assert!(err, "nick has no direct grant on alice's home: {r}");
+        if p.starts_with("alice/to-quinn") {
+            assert!(err, "quinn has no direct grant on alice's home: {r}");
         }
     }
 
     // A third user cannot read it, by mount path or by direct path.
-    for p in ["@alice/to-nick/hello.md", "alice/to-nick/hello.md"] {
+    for p in ["@alice/to-quinn/hello.md", "alice/to-quinn/hello.md"] {
         let (err, r) = tool(&app, ANN, "read", json!({"path": p})).await;
         assert!(err, "{p}: {r}");
-        assert!(!r.to_string().contains("mail for nick"), "{p}: {r}");
+        assert!(!r.to_string().contains("mail for quinn"), "{p}: {r}");
     }
     let (_, m) = tool(&app, ANN, "shared_with_me", json!({})).await;
     assert!(m["shared"].as_array().unwrap().is_empty(), "{m}");

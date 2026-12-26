@@ -27,7 +27,7 @@ use tower::ServiceExt;
 
 static N: AtomicU32 = AtomicU32::new(0);
 const GRANTEE_HOST: &str = "alice-host.example";
-const SAM: &str = "sam@alice-host.example";
+const MORGAN: &str = "morgan@alice-host.example";
 const T_ALL: &str = "root-read-token-0123456789";
 const T_SCOPED: &str = "scoped-token-read-infinity-0123456789";
 
@@ -46,7 +46,7 @@ fn seed(dir: &PathBuf, files: &[(&str, &str)]) {
     }
 }
 
-/// An owner data dir that knows the grantee's key and grants `sam` read on `projects/demo`.
+/// An owner data dir that knows the grantee's key and grants `morgan` read on `projects/demo`.
 fn owner_dir(label: &str, grantee_pub: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = tmp(label);
     seed(&dir, files);
@@ -57,7 +57,7 @@ fn owner_dir(label: &str, grantee_pub: &str, files: &[(&str, &str)]) -> PathBuf 
     reg.approve(GRANTEE_HOST, "test", now - 90).unwrap();
     reg.save(&dir).unwrap();
     let mut g = PeerGrants::load(&dir).unwrap();
-    g.add(SAM, "projects/demo", Access::Read, "root", now, None).unwrap();
+    g.add(MORGAN, "projects/demo", Access::Read, "root", now, None).unwrap();
     g.save(&dir).unwrap();
     dir
 }
@@ -101,18 +101,18 @@ allow_http_loopback = true
 host = "{GRANTEE_HOST}"
 
 [[users]]
-name = "sam"
+name = "morgan"
 grants = [{{ folder = "", access = "readwrite" }}]
 
 [[tokens]]
 label = "all"
-user = "sam"
+user = "morgan"
 sha256 = "{a}"
 grants = [{{ folder = "", access = "read" }}]
 
 [[tokens]]
 label = "scoped"
-user = "sam"
+user = "morgan"
 sha256 = "{b}"
 grants = [{{ folder = "@bob/projects/demo", access = "read" }}]
 "#,

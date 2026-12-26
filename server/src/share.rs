@@ -1,6 +1,12 @@
 //! Share links: read-only access to one note or one folder subtree, without a login.
 //!
-//! - Records live in `<data>/shares.toml`. Only the sha256 of the secret is stored.
+//! - Records live in `<data>/shares/<user>.toml`, one file per user who made links (was one
+//!   `<data>/shares.toml`, split once at startup by `migrate`). A peer user `name@host` gets the
+//!   file `name~host.toml` (a port in the host is written `+`), because `@` is not allowed in a local
+//!   user name. File names are lower case, so `Alice` and `alice` share one file. Every file is written
+//!   by the server (atomic, mode 600, under `SHARES_LOCK`). The owner is the file's user: a row
+//!   whose creator is not that user makes the file damaged.
+//! - Only the sha256 of the secret is stored.
 //! - Secret: `shl_` + 32 random bytes (base64url). It is shown once, at creation, as `?share=`.
 //! - Creator must hold readwrite on the target through the creating token's own scope
 //!   (`Store::share_target` checks read; `create` checks readwrite). Read-only principals cannot
@@ -9,12 +15,17 @@
 //!   is the same as the default and cannot be combined with `expires_in_days`. Revocation is checked on every use.
 //! - Only the creator (same user name) can revoke or list their links, and only through a token
 //!   that covers the target (list: read; revoke: readwrite), so tokens never exceed their scope.
-//! - Updates take `SHARES_LOCK` and write through a unique temp file (mode 0600).
+//! - A link token must match exactly one record. A secret found twice (in any files) is refused.
+//! - A damaged file gives nothing for its owner only, and is never overwritten. While the old
+//!   `shares.toml` still exists (not split yet), no link works (fail closed).
+//! - Deleting a user removes their file (`forget_user`), so a new user with the same name
+//!   inherits no links.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::Write,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -37,6 +48,10 @@ pub const DEFAULT_DAYS: u64 = 14;
 pub const MAX_SHARES_PER_USER: usize = 500;
 /// Expired and revoked records are dropped this long after they ended, when a link is created.
 const PRUNE_AFTER_SECS: u64 = 30 * 86_400;
+/// Directory of the per-user files, under the data dir.
+pub const DIR: &str = "shares";
+/// The single file of earlier versions; split into `DIR` by `migrate`.
+const LEGACY_FILE: &str = "shares.toml";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ShareRecord {
@@ -68,45 +83,58 @@ struct ShareFile {
     shares: Vec<ShareRecord>,
 }
 
-type CacheEntry = (Option<FileStamp>, u64, Arc<Vec<ShareRecord>>);
-
-/// Parsed `shares.toml` per data dir, valid while the file's stamp is unchanged (SR6 #2): a
-/// flood of `?share=` requests no longer reads and parses the file each time.
-static CACHE: Mutex<Option<HashMap<PathBuf, CacheEntry>>> = Mutex::new(None);
-
-/// The records, from the cache when `shares.toml` has not changed.
-pub fn load_cached(data_dir: &Path) -> Result<Arc<Vec<ShareRecord>>> {
-    let path = data_dir.join("shares.toml");
-    let stamp = file_stamp(&path);
-    let now = now_secs();
-    {
-        let g = CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some((st, at, recs)) = g.as_ref().and_then(|m| m.get(&path)) {
-            if stamp_trusted(*st, stamp, *at) {
-                return Ok(recs.clone());
-            }
-        }
+/// File stem for one user's records: the user name, or `name~host` for a peer user `name@host`.
+/// None when the name cannot be a file name.
+pub fn user_file_stem(user: &str) -> Option<String> {
+    // Lower case, so `Alice` and `alice` (the same user for the token checks) share one file.
+    if crate::hooks::owner_ok(user) {
+        return Some(user.to_ascii_lowercase());
     }
-    let recs = Arc::new(parse_file(&path)?);
-    let mut g = CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    let m = g.get_or_insert_with(HashMap::new);
-    if m.len() >= 64 {
-        m.clear();
-    }
-    m.insert(path, (stamp, now, recs.clone()));
-    Ok(recs)
+    let (name, host) = user.split_once('@')?;
+    let part = |s: &str, port: bool| {
+        !s.is_empty() && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') || (port && b == b':'))
+    };
+    // A host may carry a port (`:` becomes `+` in the file name).
+    (part(name, false) && part(host, true)).then(|| format!("{}~{}", name.to_ascii_lowercase(), host.to_ascii_lowercase().replace(':', "+")))
 }
 
-fn parse_file(path: &Path) -> Result<Vec<ShareRecord>> {
+/// The user a file stem belongs to (the inverse of `user_file_stem`).
+pub fn user_from_stem(stem: &str) -> String {
+    stem.replacen('~', "@", 1)
+}
+
+/// `<data>/shares/<user>.toml`, or None when the user has no valid file name.
+pub fn user_file(data_dir: &Path, user: &str) -> Option<PathBuf> {
+    user_file_stem(user).map(|s| data_dir.join(DIR).join(format!("{s}.toml")))
+}
+
+/// True while the old single file is still there (not split yet, or the split failed).
+fn legacy_pending(data_dir: &Path) -> bool {
+    data_dir.join(LEGACY_FILE).try_exists().unwrap_or(true)
+}
+
+type CacheEntry = (Option<FileStamp>, u64, Arc<Vec<ShareRecord>>);
+
+/// Parsed user files, per path, valid while the file's stamp is unchanged (SR6 #2): a flood of
+/// `?share=` requests no longer reads and parses the files each time.
+static CACHE: Mutex<Option<HashMap<PathBuf, CacheEntry>>> = Mutex::new(None);
+
+/// Parse one user's file (`stem` is its file stem). A missing file is empty. A row whose creator
+/// does not have this stem makes the whole file damaged.
+fn read_user_file(path: &Path, stem: &str) -> Result<Vec<ShareRecord>> {
     match fs::read_to_string(path) {
         Ok(text) => {
             let f: ShareFile = toml::from_str(&text).map_err(|e| {
                 // The toml error quotes the offending line, which can hold a secret hash: only
                 // the position is logged, and the caller gets a generic error (SR6 #14).
                 let line = e.span().map(|s| text[..s.start.min(text.len())].matches('\n').count() + 1).unwrap_or(0);
-                eprintln!("vault: shares.toml is invalid near line {line}: {}", e.message());
+                eprintln!("vault: {} is invalid near line {line}: {}", path.display(), e.message());
                 VaultError::internal("share storage is unavailable")
             })?;
+            if f.shares.iter().any(|s| user_file_stem(&s.created_by).as_deref() != Some(stem)) {
+                eprintln!("vault: {} holds a link of another user; the file is not used", path.display());
+                return Err(VaultError::internal("share storage is unavailable"));
+            }
             Ok(f.shares)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -114,50 +142,244 @@ fn parse_file(path: &Path) -> Result<Vec<ShareRecord>> {
     }
 }
 
+/// `read_user_file`, from the cache when the file has not changed.
+fn cached_user_file(path: &Path, stem: &str) -> Result<Arc<Vec<ShareRecord>>> {
+    let stamp = file_stamp(path);
+    let now = now_secs();
+    {
+        let g = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((st, at, recs)) = g.as_ref().and_then(|m| m.get(path)) {
+            if stamp_trusted(*st, stamp, *at) {
+                return Ok(recs.clone());
+            }
+        }
+    }
+    let recs = Arc::new(read_user_file(path, stem)?);
+    let mut g = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    let m = g.get_or_insert_with(HashMap::new);
+    if m.len() >= 256 {
+        m.clear();
+    }
+    m.insert(path.to_path_buf(), (stamp, now, recs.clone()));
+    Ok(recs)
+}
+
+/// Records of every user, for public link lookup. While the old file is unsplit this is empty.
+/// A damaged user file gives nothing for that user only (logged).
+pub fn load_cached(data_dir: &Path) -> Result<Arc<Vec<ShareRecord>>> {
+    if legacy_pending(data_dir) {
+        eprintln!("vault: {LEGACY_FILE} is not split yet; no share link is used");
+        return Ok(Arc::new(Vec::new()));
+    }
+    let dir = data_dir.join(DIR);
+    let entries = match fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Arc::new(Vec::new())),
+        Err(e) => return Err(e.into()),
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        match cached_user_file(&path, stem) {
+            Ok(recs) => out.extend(recs.iter().cloned()),
+            Err(_) => continue,
+        }
+    }
+    // A record id used by more than one record (in any user's file) is refused for all of them,
+    // never shadowed by the first one found.
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for r in &out {
+        *counts.entry(r.id.clone()).or_insert(0) += 1;
+    }
+    out.retain(|r| {
+        let dup = counts.get(&r.id).copied().unwrap_or(0) > 1;
+        if dup {
+            eprintln!("vault: share id {} is used by more than one link; refused", r.id);
+        }
+        !dup
+    });
+    Ok(Arc::new(out))
+}
+
+/// Every record of every user, as a copy (see `load_cached`).
 pub fn load(data_dir: &Path) -> Result<Vec<ShareRecord>> {
     Ok(load_cached(data_dir)?.as_ref().clone())
 }
 
-/// Held across every read-modify-write of `shares.toml`, so a concurrent create and revoke
+/// The records of one user. Fails when the old file is unsplit or this user's file is damaged.
+fn load_user(data_dir: &Path, user: &str) -> Result<Vec<ShareRecord>> {
+    if legacy_pending(data_dir) {
+        return Err(VaultError::internal("share storage is unavailable"));
+    }
+    let path = user_file(data_dir, user).ok_or_else(|| VaultError::internal("share storage is unavailable"))?;
+    let stem = user_file_stem(user).ok_or_else(|| VaultError::internal("share storage is unavailable"))?;
+    read_user_file(&path, &stem)
+}
+
+/// Held across every read-modify-write of a user file, so a concurrent create and revoke
 /// cannot overwrite each other (a lost revoke would leave a link alive).
 static SHARES_LOCK: Mutex<()> = Mutex::new(());
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn save(data_dir: &Path, shares: &[ShareRecord]) -> Result<()> {
-    let text = toml::to_string(&ShareFile { shares: shares.to_vec() })
-        .map_err(|e| VaultError::internal(format!("serialize shares: {e}")))?;
-    let path = data_dir.join("shares.toml");
+/// Atomic write of a 0600 file: temp file, fsync, rename. The directory is created 0700.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("shares");
     // Unique temp name, so two writers (even without the lock) never share a temp file.
-    let tmp = data_dir.join(format!(
-        "shares.toml.{}.{}.tmp",
-        std::process::id(),
-        TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = (|| -> std::io::Result<()> {
-        use std::os::unix::fs::OpenOptionsExt;
+    let tmp = dir.join(format!(".{name}.{}.{}.tmp", std::process::id(), TMP_COUNTER.fetch_add(1, Ordering::Relaxed)));
+    let result = (|| -> std::io::Result<()> {
         let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-        f.write_all(text.as_bytes())?;
+        f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, &path)
+        fs::rename(&tmp, path)?;
+        fs::File::open(dir)?.sync_all()
     })();
-    if let Err(e) = written {
+    if result.is_err() {
         let _ = fs::remove_file(&tmp);
-        return Err(e.into());
+    }
+    result
+}
+
+/// Write one user's records without any legacy check (used by the split too). No records: the
+/// file is removed.
+fn write_user(data_dir: &Path, user: &str, shares: &[ShareRecord]) -> Result<()> {
+    let stem = user_file_stem(user).ok_or_else(|| VaultError::internal("share storage is unavailable"))?;
+    write_stem(data_dir, &stem, shares)
+}
+
+/// Write the records of the file with this stem (see `write_user`).
+fn write_stem(data_dir: &Path, stem: &str, shares: &[ShareRecord]) -> Result<()> {
+    let path = data_dir.join(DIR).join(format!("{stem}.toml"));
+    if shares.iter().any(|s| user_file_stem(&s.created_by).as_deref() != Some(stem)) {
+        return Err(VaultError::internal("share storage is unavailable"));
+    }
+    if shares.is_empty() {
+        return match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(storage_err(&path, e)),
+            _ => Ok(()),
+        };
+    }
+    let text = toml::to_string(&ShareFile { shares: shares.to_vec() }).map_err(|e| VaultError::internal(format!("serialize shares: {e}")))?;
+    write_private(&path, text.as_bytes()).map_err(|e| storage_err(&path, e))
+}
+
+fn save_user(data_dir: &Path, user: &str, shares: &[ShareRecord]) -> Result<()> {
+    if legacy_pending(data_dir) {
+        return Err(VaultError::internal("share storage is unavailable"));
+    }
+    write_user(data_dir, user, shares)
+}
+
+fn storage_err(path: &Path, e: impl std::fmt::Display) -> VaultError {
+    eprintln!("vault: shares {}: {e}", path.display());
+    VaultError::internal("share storage is unavailable")
+}
+
+/// Split `<data>/shares.toml` into `shares/<user>.toml`, once. Every record is kept: the file is
+/// renamed to `shares.toml.migrated-<unix time>`, never deleted. Any problem stops the split before
+/// a file is written, so the old file stays as it was and no link is used (fail closed). A record
+/// already in a user's file with the same values is skipped, so running this again is harmless.
+/// Returns the number of records written. Takes `SHARES_LOCK` itself.
+pub fn migrate(data_dir: &Path) -> std::result::Result<usize, String> {
+    let legacy = data_dir.join(LEGACY_FILE);
+    let text = match fs::read_to_string(&legacy) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("{LEGACY_FILE}: {e}")),
+    };
+    let old: ShareFile = toml::from_str(&text).map_err(|e| format!("{LEGACY_FILE}: {e}; nothing was changed"))?;
+    let _guard = SHARES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    // Grouped by file stem, so `Alice` and `alice` (one file) cannot overwrite each other.
+    let mut groups: BTreeMap<String, Vec<ShareRecord>> = BTreeMap::new();
+    for rec in old.shares {
+        let Some(stem) = user_file_stem(&rec.created_by) else {
+            return Err(format!("{LEGACY_FILE}: link '{}' has an owner that is not a valid user name; nothing was changed", rec.id));
+        };
+        groups.entry(stem).or_default().push(rec);
+    }
+    // Check every write before making any.
+    let mut out: Vec<(String, Vec<ShareRecord>)> = Vec::new();
+    let mut moved = 0;
+    for (stem, recs) in groups {
+        let path = data_dir.join(DIR).join(format!("{stem}.toml"));
+        let mut have = read_user_file(&path, &stem).map_err(|_| format!("{}: damaged; nothing was changed", path.display()))?;
+        for rec in recs {
+            match have.iter().find(|h| h.id == rec.id) {
+                Some(h) if *h == rec => {}
+                Some(_) => return Err(format!("{LEGACY_FILE}: link '{}' is already in {} with other values; nothing was changed", rec.id, path.display())),
+                None => {
+                    have.push(rec);
+                    moved += 1;
+                }
+            }
+        }
+        out.push((stem, have));
+    }
+    for (stem, recs) in &out {
+        write_stem(data_dir, stem, recs).map_err(|e| format!("writing the links of '{stem}': {}", e.message))?;
+    }
+    let now = now_secs();
+    let backup = data_dir.join(format!("{LEGACY_FILE}.migrated-{now}"));
+    fs::rename(&legacy, &backup).map_err(|e| format!("renaming {LEGACY_FILE}: {e}"))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&backup, fs::Permissions::from_mode(0o600)).map_err(|e| format!("backup {}: {e}", backup.display()))?;
+    }
+    Ok(moved)
+}
+
+/// Remove everything kept for a deleted user (names can be reused): their own file, and their
+/// links in the old file if it is still there. Caller holds `access.lock`.
+pub fn forget_user(data_dir: &Path, user: &str) -> Result<()> {
+    let _guard = SHARES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(path) = user_file(data_dir, user) {
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(storage_err(&path, e)),
+            _ => {}
+        }
+    }
+    let legacy = data_dir.join(LEGACY_FILE);
+    let text = match fs::read_to_string(&legacy) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(storage_err(&legacy, e)),
+    };
+    let mut old: ShareFile = toml::from_str(&text).map_err(|e| storage_err(&legacy, e))?;
+    let before = old.shares.len();
+    old.shares.retain(|s| !s.created_by.eq_ignore_ascii_case(user));
+    if old.shares.len() != before {
+        let out = toml::to_string(&old).map_err(|e| storage_err(&legacy, e))?;
+        write_private(&legacy, out.as_bytes()).map_err(|e| storage_err(&legacy, e))?;
     }
     Ok(())
 }
 
-/// The record for a presented secret, if it exists and is neither revoked nor expired.
+/// The record for a presented secret, if it exists and is neither revoked nor expired. A secret
+/// that matches more than one record is refused (no file may shadow another).
 pub fn find_active(shares: &[ShareRecord], secret: &str, now: u64) -> Option<ShareRecord> {
     let h = sha256_hex(secret.as_bytes());
-    let mut found = None;
+    let mut found = Vec::new();
     for s in shares {
-        if ct_eq(s.secret_sha256.as_bytes(), h.as_bytes()) && found.is_none() {
-            found = Some(s.clone());
+        if ct_eq(s.secret_sha256.as_bytes(), h.as_bytes()) {
+            found.push(s);
         }
     }
-    found.filter(|s| s.revoked_at.is_none() && (s.never_expires || now < s.expires_at))
+    if found.len() != 1 {
+        if found.len() > 1 {
+            eprintln!("vault: a share secret matches {} links; refused", found.len());
+        }
+        return None;
+    }
+    let s = found[0];
+    (s.revoked_at.is_none() && (s.never_expires || now < s.expires_at)).then(|| s.clone())
 }
 
 /// Principal used when someone opens a share link: read on the target, but only as far as the
@@ -242,9 +464,11 @@ pub fn create(store: &Store, token: &Token, path: &str, days: Option<u64>, never
     };
     {
         let _guard = SHARES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let mut all = load(store.data_dir())?;
+        // Only the creator's own file is read and written: a damaged file refuses here, never
+        // gets overwritten.
+        let mut mine = load_user(store.data_dir(), &token.user)?;
         // Old dead records go first, so the cap counts only what still matters.
-        all.retain(|s| {
+        mine.retain(|s| {
             let ended = if let Some(r) = s.revoked_at {
                 Some(r)
             } else if !s.never_expires {
@@ -254,13 +478,13 @@ pub fn create(store: &Store, token: &Token, path: &str, days: Option<u64>, never
             };
             ended.is_none_or(|e| now < e.saturating_add(PRUNE_AFTER_SECS))
         });
-        if all.iter().filter(|s| s.created_by == token.user).count() >= MAX_SHARES_PER_USER {
+        if mine.len() >= MAX_SHARES_PER_USER {
             return Err(VaultError::too_large(format!(
                 "share link limit reached ({MAX_SHARES_PER_USER} per user): revoke links you no longer need"
             )));
         }
-        all.push(rec.clone());
-        save(store.data_dir(), &all)?;
+        mine.push(rec.clone());
+        save_user(store.data_dir(), &token.user, &mine)?;
     }
     Ok(json!({
         "id": id,
@@ -275,8 +499,8 @@ pub fn create(store: &Store, token: &Token, path: &str, days: Option<u64>, never
 
 pub fn revoke(store: &Store, token: &Token, id: &str) -> Result<Value> {
     let _guard = SHARES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let mut all = load(store.data_dir())?;
-    let rec = all
+    let mut mine = load_user(store.data_dir(), &token.user)?;
+    let rec = mine
         .iter_mut()
         .find(|s| s.id == id)
         .ok_or_else(|| VaultError::not_found(format!("no share '{id}'")))?;
@@ -291,13 +515,13 @@ pub fn revoke(store: &Store, token: &Token, id: &str) -> Result<Value> {
         rec.revoked_at = Some(now_secs());
     }
     let out = json!({ "id": id, "target": rec.target, "revoked": true });
-    save(store.data_dir(), &all)?;
+    save_user(store.data_dir(), &token.user, &mine)?;
     Ok(out)
 }
 
 pub fn list(store: &Store, token: &Token) -> Result<Value> {
     let now = now_secs();
-    let rows: Vec<Value> = load(store.data_dir())?
+    let rows: Vec<Value> = load_user(store.data_dir(), &token.user)?
         .into_iter()
         .filter(|s| s.created_by.eq_ignore_ascii_case(&token.user) && crate::store::access_for(token, &s.target).is_some())
         .map(|s| {
