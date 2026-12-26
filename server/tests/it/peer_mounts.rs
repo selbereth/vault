@@ -228,6 +228,8 @@ async fn list_search_write_edit_move_delete_forward_with_the_prefix_rewritten() 
     assert_eq!(v["author"], SAM);
     assert_eq!(fs::read_to_string(p.owner_dir.join("notes/projects/demo/n.md")).unwrap(), "# N\nfresh\n");
     assert!(!p.grantee_dir.join("notes/@bob").exists(), "nothing is copied into the local tree");
+    let (_, r) = call(&p.grantee, T_RW, "read", json!({ "path": "@bob/projects/demo/n.md" })).await;
+    assert_eq!(r["last_edited_by"], SAM, "{r}");
     // Writing it again without a checksum conflicts.
     let (s, v) = call(&p.grantee, T_RW, "write", json!({ "path": "@bob/projects/demo/n.md", "content": "again" })).await;
     assert_eq!(s, 409, "{v}");

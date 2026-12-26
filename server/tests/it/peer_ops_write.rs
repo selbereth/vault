@@ -482,3 +482,17 @@ async fn a_foreign_acting_user_cannot_write() {
     assert_eq!(s, 403, "{v}");
     assert!(!read_disk(&o, "projects/demo/a.md").ends_with('x'));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_writer_is_recorded_as_name_at_server() {
+    let o = owner("lastedit").await;
+    o.grant(BRO, "projects/demo", Access::ReadWrite);
+    o.call(BRO, "write", json!({"path": "projects/demo/m.md", "content": "---\nlast_edited_by: sam\n---\nhi\n", "if_checksum": "absent"}))
+        .await
+        .unwrap();
+    let r = o.call(BRO, "read", json!({"path": "projects/demo/m.md"})).await.unwrap();
+    assert_eq!(r["last_edited_by"], BRO);
+    let l = o.call(BRO, "list", json!({"path": "projects/demo"})).await.unwrap();
+    let e = l["entries"].as_array().unwrap().iter().find(|e| e["path"] == "projects/demo/m.md").unwrap();
+    assert_eq!(e["last_edited_by"], BRO);
+}

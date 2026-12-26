@@ -421,6 +421,12 @@ pub(crate) fn add_provenance(v: &mut Value, alias: &str, peer: &str) {
 /// form in `remote_path`; descend into `entries` and `results`.
 pub(crate) fn rewrite_paths(v: &mut Value, alias: &str, peer: &str) {
     let Value::Object(m) = v else { return };
+    // A bare name is a user of the owner's server, not of this one: say which.
+    if let Some(Value::String(s)) = m.get_mut("last_edited_by") {
+        if !s.contains('@') {
+            *s = format!("{s}@{peer}");
+        }
+    }
     for key in ["path", "from", "to"] {
         if let Some(Value::String(s)) = m.get_mut(key) {
             let owner_form = std::mem::replace(s, String::new());
@@ -718,4 +724,15 @@ pub(crate) fn cause_of(e: &VaultError) -> Option<String> {
         return None;
     }
     e.details.as_ref().and_then(|d| d.get("cause")).and_then(Value::as_str).map(str::to_string)
+}
+
+#[cfg(test)]
+mod editor_names {
+    #[test]
+    fn a_bare_name_from_a_peer_is_qualified_with_its_server() {
+        let mut v = serde_json::json!({ "last_edited_by": "nick", "entries": [{ "last_edited_by": "sam@here.example" }] });
+        super::rewrite_paths(&mut v, "bob", "bob.example");
+        assert_eq!(v["last_edited_by"], "nick@bob.example");
+        assert_eq!(v["entries"][0]["last_edited_by"], "sam@here.example");
+    }
 }

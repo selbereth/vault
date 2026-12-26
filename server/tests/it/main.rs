@@ -23,6 +23,7 @@ mod federation_attacks;
 mod hardening;
 mod headers;
 mod healthcheck;
+mod last_edit;
 mod hooks;
 mod http;
 mod link_fallbacks;

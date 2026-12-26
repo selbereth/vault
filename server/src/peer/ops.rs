@@ -988,7 +988,11 @@ impl Call<'_> {
                 json!({ "path": p, "kind": "dir", "size": null, "mtime": st.map(|s| iso(s.1)), "checksum": null })
             } else {
                 let sum = self.listing_sum(p);
-                json!({ "path": p, "kind": "file", "size": st.map(|s| s.0), "mtime": st.map(|s| iso(s.1)), "checksum": sum })
+                let mut entry = json!({ "path": p, "kind": "file", "size": st.map(|s| s.0), "mtime": st.map(|s| iso(s.1)), "checksum": sum });
+                if let Some(hex) = sum.as_deref().and_then(|s| s.strip_prefix("sha256:")) {
+                    add_edit(&mut entry, &self.store().last_edit(p, hex));
+                }
+                entry
             });
         }
         Ok(json!({ "path": folder, "entries": entries, "next_cursor": next_cursor }))
@@ -1018,7 +1022,9 @@ impl Call<'_> {
         let sum = wire_sum(&r.checksum);
         self.info.checksum_after = Some(sum.clone());
         self.info.bytes = Some(size);
-        Ok(json!({ "path": rel, "content": r.content, "checksum": sum, "mtime": iso(mtime), "size": size, "author": author }))
+        let mut out = json!({ "path": rel, "content": r.content, "checksum": sum, "mtime": iso(mtime), "size": size, "author": author });
+        add_edit(&mut out, &r.edit);
+        Ok(out)
     }
 
     fn search(&mut self, a: &Map<String, Value>) -> Result<Value> {
@@ -1091,6 +1097,13 @@ fn rotated(base: &Path, n: usize) -> PathBuf {
 }
 
 /// One audit line per verified peer call, ok or not. Fields as PROTOCOL 13: `id`, `ts`, `op`,
+/// The server's record of who wrote a note, as top-level fields of an answer.
+fn add_edit(out: &mut Value, edit: &crate::edits::LastEdit) {
+    if let (Value::Object(out), Ok(Value::Object(edit))) = (out, serde_json::to_value(edit)) {
+        out.extend(edit);
+    }
+}
+
 /// `path`, `path_to`, `actor`, `via` (`peer:<host>`), `token_id`/`share_id` (null here),
 /// `grant_id` (null on denial), `result` (`ok` or the error code), `outcome`, `checksum_before`,
 /// `checksum_after`, `bytes`, `request_nonce`, `idempotency_key`, `keyid`, `peer_addr`; plus

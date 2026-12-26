@@ -18,6 +18,7 @@ pub mod audit;
 pub mod auth;
 pub mod config;
 pub mod docs;
+pub mod edits;
 pub mod error;
 pub mod fed_share;
 pub mod find;

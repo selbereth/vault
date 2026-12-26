@@ -13,6 +13,7 @@
 //! unreachable by any path. If the notes root is a separate mount (EXDEV), the move falls
 //! back to copy + fsync + rename + remove (`move_file`).
 
+use crate::edits::{self, LastEdit};
 use crate::hooks::{Change, Kind};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -200,6 +201,8 @@ pub struct Entry {
     pub name: String,
     pub path: String,
     pub kind: &'static str,
+    #[serde(flatten)]
+    pub edit: LastEdit,
 }
 
 #[derive(Debug, Serialize)]
@@ -359,6 +362,9 @@ pub struct ReadResult {
     pub body: String,
     /// Wikilinks in the note, each resolved among notes this token can read.
     pub links: Vec<LinkInfo>,
+    /// Server's own record of who wrote this content.
+    #[serde(flatten)]
+    pub edit: LastEdit,
 }
 
 #[derive(Debug, Serialize)]
@@ -533,6 +539,21 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Atomic replace: write a uniquely named temp file in the same folder, fsync it, rename it
 /// over the target, then fsync the folder so the rename survives a crash.
 pub(crate) fn write_atomic(abs: &Path, bytes: &[u8]) -> Result<()> {
+    replace_file(abs, bytes, |_| {})
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// `write_atomic` for a note, marked as written by `user` (see `edits`).
+fn write_note(abs: &Path, bytes: &[u8], sha256: &str, user: &str) -> Result<()> {
+    let now = unix_now();
+    replace_file(abs, bytes, |tmp| edits::mark(tmp, sha256, user, now))
+}
+
+/// Write a temporary file, let `prepare` set its metadata, then rename it over `abs`.
+fn replace_file(abs: &Path, bytes: &[u8], prepare: impl FnOnce(&Path)) -> Result<()> {
     let parent = abs
         .parent()
         .ok_or_else(|| VaultError::internal("note has no parent folder"))?;
@@ -549,6 +570,7 @@ pub(crate) fn write_atomic(abs: &Path, bytes: &[u8]) -> Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
+        prepare(&tmp);
         fs::rename(&tmp, abs)?;
         if let Ok(dir) = fs::File::open(parent) {
             let _ = dir.sync_all();
@@ -664,6 +686,12 @@ impl Store {
         if let Some(f) = self.listener.get() {
             f(Change { kind, path: path.to_string(), from: from.map(str::to_string), actor: token.user.clone() });
         }
+    }
+
+    /// Who last wrote `rel`, given the checksum (bare hex) of what is there now. The caller has
+    /// already checked read access.
+    pub(crate) fn last_edit(&self, rel: &str, sha256: &str) -> LastEdit {
+        edits::read(&self.root.join(rel), sha256)
     }
 
     /// True when `token` may read the note path `rel` (grants and private homes; the note need
@@ -1087,17 +1115,29 @@ impl Store {
             let rel = paths::join(&folder, &name);
             if ft.is_dir() {
                 if visible_dir(token, &rel) {
-                    entries.push(Entry { name, path: rel, kind: "dir" });
+                    entries.push(Entry { name, path: rel, kind: "dir", edit: LastEdit::default() });
                 }
             } else if ft.is_file()
                 && name.ends_with(".md")
                 && access_for(token, &rel).is_some()
             {
-                entries.push(Entry { name, path: rel, kind: "file" });
+                let edit = self.listed_edit(&ent.path(), &rel);
+                entries.push(Entry { name, path: rel, kind: "file", edit });
             }
         }
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(ListResult { folder, entries })
+    }
+
+    /// `last_edit` for a listed file; only files with a record are read.
+    fn listed_edit(&self, abs: &Path, rel: &str) -> LastEdit {
+        if !edits::is_marked(abs) {
+            return LastEdit::default();
+        }
+        match read_capped(self.limits().max_note_bytes, abs, rel) {
+            Ok(b) => edits::read(abs, &sha256_hex(&b)),
+            Err(_) => LastEdit::default(),
+        }
     }
 
     /// Bytes of one existing file of any type (share kind `"file"`), under the same read check and
@@ -1128,7 +1168,8 @@ impl Store {
         let body = body.to_string();
         let links = self.resolve_links(token, &content)?;
         let links_truncated = links.len() >= note::MAX_LINKS_PER_NOTE;
-        Ok(ReadResult { links_truncated, path: rel, content, checksum, frontmatter, body, links })
+        let edit = edits::read(&abs, &checksum);
+        Ok(ReadResult { links_truncated, path: rel, content, checksum, frontmatter, body, links, edit })
     }
 
     /// Readable notes, parsed for link resolution (maps built once per call). Notes that are
@@ -1459,10 +1500,11 @@ impl Store {
                 bytes = replaced.into_bytes();
             }
         }
-        write_atomic(&abs, &bytes)?;
+        let checksum = sha256_hex(&bytes);
+        write_note(&abs, &bytes, &checksum, &token.user)?;
         self.after_write(token, &rel, growth);
         self.changed(token, if created { Kind::Created } else { Kind::Updated }, &rel, None);
-        Ok(WriteResult { path: rel, checksum: sha256_hex(&bytes), created, appended: append })
+        Ok(WriteResult { path: rel, checksum, created, appended: append })
     }
 
     pub fn edit(
@@ -1510,12 +1552,13 @@ impl Store {
         let updated = status::check_write_in(&self.data_dir, &rel, &updated, &token.user)?.unwrap_or(updated);
         let growth = (updated.len() as u64).saturating_sub(text.len() as u64);
         self.check_quota(token, &rel, growth)?;
-        write_atomic(&abs, updated.as_bytes())?;
+        let checksum = sha256_hex(updated.as_bytes());
+        write_note(&abs, updated.as_bytes(), &checksum, &token.user)?;
         self.after_write(token, &rel, growth);
         self.changed(token, Kind::Updated, &rel, None);
         Ok(EditResult {
             path: rel,
-            checksum: sha256_hex(updated.as_bytes()),
+            checksum,
             replacements: 1,
         })
     }
@@ -1595,7 +1638,13 @@ impl Store {
         if let Some(parent) = dst.parent() {
             create_private_dirs(parent)?;
         }
+        let moved_sum = read_capped(self.limits().max_note_bytes, &src, &from_rel).ok().map(|b| sha256_hex(&b));
         fs::rename(&src, &dst)?;
+        // A move counts as the latest change: the mover's name replaces the writer's.
+        match moved_sum {
+            Some(sum) => edits::mark(&dst, &sum, &token.user, unix_now()),
+            None => edits::clear(&dst),
+        }
         self.changed(token, Kind::Moved, &to_rel, Some(&from_rel));
         Ok(MoveResult { from: from_rel, to: to_rel, overwritten })
     }

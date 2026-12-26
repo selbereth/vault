@@ -644,9 +644,18 @@ fn note_page(state: &AppState, headers: &HeaderMap, access: &Access, r: &ReadRes
         "<link rel=\"alternate\" type=\"text/markdown\" href=\"{}\">",
         esc(&agent_url)
     );
+    // The server's record, not anything written in the note. Not shown on public share links.
+    let edited = match (&r.edit.last_edited_by, access) {
+        (Some(by), Access::Session { .. }) => format!(
+            "<p class=\"muted last-edit\">Last changed by <strong>{}</strong>{}</p>",
+            esc(by),
+            r.edit.last_edited_at.as_deref().map(|t| format!(" at {}", esc(t))).unwrap_or_default(),
+        ),
+        _ => String::new(),
+    };
     let body = format!(
         "{crumbs}<article class=\"note\"><div class=\"note-head\"><h1>{title}</h1>\
-<span><a class=\"raw\" href=\"{raw}\">raw</a>{share}</span></div>{fm}<div class=\"md\">{body_html}</div></article>\
+<span><a class=\"raw\" href=\"{raw}\">raw</a>{share}</span></div>{edited}{fm}<div class=\"md\">{body_html}</div></article>\
 <p class=\"agent-hint muted\">Agents: raw markdown at {agent}</p>{backlinks}",
         agent = esc(&agent_url),
         crumbs = breadcrumbs(
