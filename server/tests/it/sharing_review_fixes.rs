@@ -7,7 +7,7 @@ use common::{seed, test_root};
 use vault::{
     config::{hash_token, Access, AuditReads, Config, Private, Token},
     error::Kind,
-    fed_share::{list_peer_shares, revoke_peer_share, share_with_peer_user},
+    fed_share::{check_share, list_peer_shares, revoke_peer_share},
     peer::{
         identity::Identity,
         ops::{effective_grants, PeerGrants},
@@ -18,6 +18,18 @@ use vault::{
 };
 
 const T0: u64 = 1_765_600_000;
+
+/// What the recipient's accept writes: the owner rules (`check_share`), then the row. There is no
+/// push path, so tests use this to stand in for an accepted offer.
+#[allow(clippy::too_many_arguments)]
+fn accepted_peer_share(c: &Config, d: &std::path::Path, me: &Token, path: &str, grantee: &str, access: Access, expires_at: Option<u64>, now: u64) -> vault::error::Result<String> {
+    let (owner, folder) = check_share(c, d, me, path, grantee, access, expires_at, now)?;
+    let mut table = PeerGrants::load(d)?;
+    let id = table.add_delegated(grantee, &folder, access, &owner, None, now, expires_at)?.id.clone();
+    table.save(d)?;
+    Ok(id)
+}
+
 const KID: &str = "kid@s1.example";
 
 fn cfg_text() -> String {
@@ -94,14 +106,14 @@ fn f1_read_only_token_cannot_share_locally_or_federated() {
     let ro = c.authenticate("t-ro").unwrap();
     let e = user_shares::create(&c, &store, &ro, "nick/pub", "ann", Access::Read, T0).unwrap_err();
     assert_eq!(e.kind, Kind::Forbidden);
-    let e = share_with_peer_user(&c, &d, &ro, "nick/pub", KID, Access::Read, None, T0).unwrap_err();
+    let e = accepted_peer_share(&c, &d, &ro, "nick/pub", KID, Access::Read, None, T0).unwrap_err();
     assert_eq!(e.kind, Kind::Forbidden);
     assert!(PeerGrants::load(&d).unwrap().grants.is_empty());
     assert!(user_shares::UserShares::load(&d).unwrap().shares.is_empty());
     // the readwrite token still can
     let full = c.authenticate("t-nick").unwrap();
     user_shares::create(&c, &store, &full, "nick/pub", "ann", Access::Read, T0).unwrap();
-    share_with_peer_user(&c, &d, &full, "nick/pub", KID, Access::Read, None, T0).unwrap();
+    accepted_peer_share(&c, &d, &full, "nick/pub", KID, Access::Read, None, T0).unwrap();
 }
 
 // ---- F2
@@ -172,7 +184,7 @@ fn f4_shared_with_me_applies_token_rule_and_fails_closed() {
 fn f5_narrow_token_cannot_list_or_revoke_fed_shares_outside_scope() {
     let (d, _s, c) = world("f5");
     let nick = c.authenticate("t-nick").unwrap();
-    let id = share_with_peer_user(&c, &d, &nick, "nick/pub", KID, Access::Read, None, T0).unwrap();
+    let id = accepted_peer_share(&c, &d, &nick, "nick/pub", KID, Access::Read, None, T0).unwrap();
     let narrow = c.authenticate("t-narrow").unwrap();
     assert!(list_peer_shares(&d, &narrow).unwrap().is_empty());
     assert!(revoke_peer_share(&d, &narrow, &id, T0 + 1).is_err());

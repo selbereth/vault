@@ -1,14 +1,10 @@
-//! Federated owner push (SHARING-PLAN S15, D3/D4): the OWNER of a home shares a file or folder of it
-//! with `name@host` on an active paired peer, with no request from the other side.
+//! Owner-side rules for sharing a path of a home with `name@host` (SHARING-PLAN S15).
 //!
-//! The row is a `PeerGrants` row written like `add_delegated` with `granted_by = owner`;
-//! `effective_grants` keeps it without a `delegate` flag because the granter owns the home
-//! (S10) and drops it when the owner is disabled or deleted. Enforcement stays the existing
-//! signed-call path. Only the owner of a row creates, lists or revokes it, so a share cannot be
-//! re-shared. `config::check_home_grant` is deliberately not involved.
-//!
-//! The row is written only when the recipient accepts the offer (`access::offers`), which also
-//! does the first contact between two servers that never met. No administrator is involved.
+//! There is no push: the owner cannot put a folder on another server. A share starts as an offer
+//! (`access::offers::offer_blocking`), which uses `check_share` below, and the `PeerGrants` row is
+//! written only when the recipient accepts it. That keeps the choice with the person receiving it.
+//! The row is written with `granted_by = owner`, so only the owner can list or revoke it, and a
+//! share cannot be re-shared.
 
 use std::path::Path;
 
@@ -72,33 +68,6 @@ pub fn check_share(
         return Err(VaultError::bad_request("expires_at is in the past"));
     }
     Ok((owner, folder))
-}
-
-/// Check, then write the row at once, with no offer to accept. The server itself only shares
-/// through `access::offers`; this is the row and ownership rule on its own.
-#[allow(clippy::too_many_arguments)]
-pub fn share_with_peer_user(
-    cfg: &Config,
-    data_dir: &Path,
-    caller: &Token,
-    path: &str,
-    grantee: &str,
-    access: Access,
-    expires_at: Option<u64>,
-    now: u64,
-) -> Result<String> {
-    let (owner, folder) = check_share(cfg, data_dir, caller, path, grantee, access, expires_at, now)?;
-    let store = AccessStore::open(data_dir)?;
-    let _g = store.lock()?;
-    let mut table = PeerGrants::load(data_dir)?;
-    if let Some(g) = table.grants.iter().find(|g| {
-        is_owner_row(g, &owner) && g.grantee == grantee && g.folder == folder && g.access == access && g.active_at(now)
-    }) {
-        return Ok(g.id.clone());
-    }
-    let id = table.add_delegated(grantee, &folder, access, &owner, None, now, expires_at)?.id.clone();
-    table.save(data_dir)?;
-    Ok(id)
 }
 
 /// Revoke one of the caller's own shares. Another user's row, or an admin grant, reads as

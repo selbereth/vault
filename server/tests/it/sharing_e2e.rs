@@ -97,11 +97,12 @@ struct Ids {
 async fn share_all(w: &World) -> Ids {
     let mut out = vec![];
     for (path, with) in [("alice/for-nick.md", "nick"), ("alice/for-kid.md", KID), ("alice/for-all.md", "public")] {
-        // The fake peer has no server to take an offer, so its row is written as if accepted.
+        // The fake peer has no server to take an offer, so its row is written as if the recipient accepted.
         let (s, v) = if with == KID {
-            let cfg = vault::config::Config::load(&w.dir.join("vault.toml")).unwrap();
-            let me = cfg.authenticate(ALICE).unwrap();
-            let id = vault::fed_share::share_with_peer_user(&cfg, &w.dir, &me, path, KID, vault::config::Access::Read, None, vault::util::now_secs()).unwrap();
+            let now = vault::util::now_secs();
+            let mut table = vault::peer::ops::PeerGrants::load(&w.dir).unwrap();
+            let id = table.add_delegated(KID, path, vault::config::Access::Read, "alice", None, now, None).unwrap().id.clone();
+            table.save(&w.dir).unwrap();
             (StatusCode::OK, json!({ "id": id, "kind": "federated" }))
         } else {
             api(&w.app, ALICE, "share_with", json!({"path": path, "with": with})).await

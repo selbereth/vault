@@ -67,7 +67,6 @@ mod sharing_audit;
 mod sharing_config_rules;
 mod sharing_dangling;
 mod sharing_e2e;
-mod sharing_fed_push;
 mod sharing_fed_rules;
 mod sharing_file_link;
 mod sharing_find;
