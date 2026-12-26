@@ -324,11 +324,16 @@ async fn list_page(State(state): State<Arc<AppState>>, peer: Peer, headers: Head
         let head = "<thead><tr><th>From</th><th>Level</th><th>Folders</th><th>Asked</th><th>Status</th></tr></thead>";
         let table = |rows: &str| if rows.is_empty() { String::new() } else { format!("<table class=\"tokens\">{head}<tbody>{rows}</tbody></table>") };
         let flash = flash_text(&q.done).map(|t| banner(true, t)).unwrap_or_default();
+        // This server's own fingerprint, for a person who is asked to read it out.
+        let own = crate::peer::identity::Identity::load_or_create(&state.data_dir)
+            .map(|i| identity::group4(&identity::fingerprint_hex(&i.verifying_key().to_bytes())))
+            .map(|f| format!("<p class=\"muted\">This server's key fingerprint: <code>{}</code></p>", esc(&f)))
+            .unwrap_or_default();
         render(&state, &who, StatusCode::OK, &headers, "Access requests", |_| {
             format!(
                 "<h1>Access requests</h1>{flash}<p class=\"muted\">People on other servers who ask to see some of your folders. Nothing is shared until you grant it. \
 To ask someone else, use <a href=\"/account/access\">your outgoing requests</a>.</p>\
-<h2>Waiting for you</h2>{p}<h2>Answered</h2>{d}",
+<h2>Waiting for you</h2>{p}<h2>Answered</h2>{d}{own}",
                 p = if pending.is_empty() { "<p class=\"muted\">Nothing is waiting.</p>".to_string() } else { table(&pending) },
                 d = if decided.is_empty() { "<p class=\"muted\">No answered requests yet.</p>".to_string() } else { table(&decided) },
             )
@@ -355,18 +360,19 @@ async fn detail_page(State(state): State<Arc<AppState>>, AxPath(id): AxPath<Stri
 }
 
 /// What the answer form may offer: (folder, delegable-now, why not).
-fn folder_choices(cfg: &Config, user: &str, r: &AccessRequest, peer_active: bool, now: u64) -> Vec<(String, bool)> {
+fn folder_choices(cfg: &Config, user: &str, r: &AccessRequest, key_verified: bool, now: u64) -> Vec<(String, bool)> {
     let candidates: Vec<String> = if !r.ask_available && !r.paths.is_empty() {
         r.paths.clone()
     } else {
         model::delegable_folders(cfg, user).into_iter().map(|g| g.folder).filter(|f| !f.is_empty()).take(MAX_FOLDERS_SHOWN).collect()
     };
-    let level = if peer_active { r.level } else { Level::Read };
+    // Without a verified key the form can only give read, so the choices are judged at read.
+    let level = if may_write(cfg, key_verified) { r.level } else { Level::Read };
     candidates
         .into_iter()
         .map(|f| {
             let ok = model::check_delegation(
-                &model::DelegationInput { cfg, granter: user, peer_active, max_duration_days: None, now },
+                &model::DelegationInput { cfg, granter: user, key_verified, max_duration_days: None, now },
                 &[Wish { folder: f.clone(), access: level }],
                 Some(1),
             )
@@ -376,6 +382,11 @@ fn folder_choices(cfg: &Config, user: &str, r: &AccessRequest, peer_active: bool
         .collect()
 }
 
+/// Whether the answer form may offer write access to this server.
+fn may_write(cfg: &Config, key_verified: bool) -> bool {
+    cfg.access.allow_readwrite && (key_verified || !cfg.access.readwrite_needs_verified_key)
+}
+
 fn detail_response(state: &AppState, who: &Who, headers: &HeaderMap, id: &str, status: StatusCode, flash: String) -> Response {
     let now = now_secs();
     let Some(r) = load_own(state, &who.user, id) else { return not_found() };
@@ -383,24 +394,29 @@ fn detail_response(state: &AppState, who: &Who, headers: &HeaderMap, id: &str, s
     let reg = Registry::load(&state.data_dir).unwrap_or_default();
     let (fp, pstatus, confirmed) = fingerprint_of(&reg, &r.from_server);
     let peer_active = pstatus == PeerStatus::Active;
+    let key_verified = peer_active || confirmed;
     let open = r.status == RequestStatus::Pending && now <= r.expires_at;
     // The code is made here and goes into this page only.
     let code = if open { answer::issue_confirm_code(&state.data_dir, &who.user, id, now).ok() } else { None };
     let policy = inbound::load_policy(&state.data_dir, &who.user).unwrap_or_default();
-    let choices = if open { folder_choices(&cfg, &who.user, &r, peer_active, now) } else { Vec::new() };
+    let choices = if open { folder_choices(&cfg, &who.user, &r, key_verified, now) } else { Vec::new() };
     render(state, who, status, headers, "Access request", |csrf| {
         let mut b = String::new();
         b.push_str("<p class=\"crumbs\"><a href=\"/access\">Access requests</a></p><h1>Access request</h1>");
         b.push_str(&flash);
         let intro = if !peer_active && confirmed {
             format!(
-                "<p class=\"muted\">This server is new to you ({}), but you confirmed its key fingerprint. Only read-only access can be given to a new server.</p>",
+                "<p class=\"muted\">This server is new to you ({}), and you confirmed its key fingerprint.</p>",
                 esc(pstatus.as_str())
             )
         } else if !peer_active {
+            let (class, why) = if cfg.access.readwrite_needs_verified_key {
+                ("error", " To give write access here, first type the fingerprint they read to you.")
+            } else {
+                ("muted", " Checking the key fingerprint with them is optional.")
+            };
             format!(
-                "<p class=\"error\" role=\"alert\">This server is new to you ({}). Its key is pinned, but nobody has proven who runs it. Ask the sender to read you the fingerprint \
-below over a channel you trust before you share anything that matters. Only read-only access can be given to a new server.</p>\
+                "<p class=\"{class}\" role=\"alert\">This server is new to you ({}). Its key was checked over HTTPS at its address. Make sure that address is the one you expect.{why}</p>\
 <form class=\"login\" method=\"post\" action=\"/access/{id}/confirm-key\">{csrf}\
 <label>I verified this key: type the fingerprint they read to you <input name=\"fingerprint\" autocomplete=\"off\" required></label>\
 <button type=\"submit\">Confirm key</button></form>",
@@ -489,9 +505,16 @@ below over a channel you trust before you share anything that matters. Only read
             if choices.is_empty() {
                 boxes.push_str("<p class=\"muted\">You have no folder you may hand out. Ask the administrator to mark one as shareable.</p>");
             }
-            let level_html = if !peer_active || r.level == Level::Read {
+            let writable = may_write(&cfg, key_verified);
+            let level_html = if !writable || r.level == Level::Read {
                 "<input type=\"hidden\" name=\"level\" value=\"read\"><p>Level: <strong>read only</strong>".to_string()
-                    + if !peer_active { " (forced for a server that has not been paired)" } else { "" }
+                    + if r.level == Level::Read {
+                        ""
+                    } else if !cfg.access.allow_readwrite {
+                        " (they asked for write access, which is switched off on this server)"
+                    } else {
+                        " (they asked for write access: confirm their key above to give it)"
+                    }
                     + "</p>"
             } else {
                 "<label>Level <select name=\"level\"><option value=\"read\">read</option><option value=\"readwrite\" selected>read and write</option></select></label>".to_string()
@@ -549,13 +572,10 @@ async fn answer_post(State(state): State<Arc<AppState>>, AxPath(id): AxPath<Stri
         };
         let folders: Vec<String> = f.iter().filter(|(k, v)| k == "folder" && !v.trim().is_empty()).map(|(_, v)| v.trim().to_string()).collect();
         let duration = field(&f, "duration").parse::<u64>().ok().filter(|d| *d > 0);
-        // A server that is not paired gets read access at most, whatever the form says.
-        let reg = Registry::load(&state.data_dir).unwrap_or_default();
-        let from_server = load_own(&state, &who.user, &id).map(|r| r.from_server).unwrap_or_default();
-        let peer_active = reg.peer(&from_server).is_some_and(|p| p.status == PeerStatus::Active);
+        // `answer` refuses write access to a server whose key nobody verified.
         let level = match field(&f, "level") {
-            "readwrite" if peer_active => Some(Level::ReadWrite),
-            "read" | "readwrite" => Some(Level::Read),
+            "readwrite" => Some(Level::ReadWrite),
+            "read" => Some(Level::Read),
             _ => None,
         };
         let inp = AnswerInput {

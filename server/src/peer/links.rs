@@ -249,7 +249,7 @@ fn prepare(ctx: &MountCtx, token: &Token, link: &WikiLink, alias: &str, note: &s
     let decided = |state, cause: Option<String>, peer: Option<&str>| Err(broken(link, alias, note, state, cause, peer));
     let Ok(rel) = paths::note_path(note) else { return decided(LinkState::NotFound, None, None) };
     let full = mounts::mount_path(alias, &rel);
-    if mounts::check_scope(token, &full, Access::Read).is_err() {
+    if mounts::check_scope(&mounts::with_own_mounts(&ctx.data_dir, token), &full, Access::Read).is_err() {
         return decided(LinkState::Forbidden, None, None);
     }
     match ctx.peer_for(&token.user, alias) {

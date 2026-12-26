@@ -44,7 +44,7 @@ pub const READ_ACTIONS: &[&str] = &["list", "find", "read", "search", "backlinks
 
 /// True for events that must survive: they are copied to `security.log`.
 pub fn is_security(action: &str, result: &str) -> bool {
-    result != "ok" || matches!(action, "login" | "auth" | "share" | "share_create" | "share_revoke" | "password.change" | "token.create" | "token.revoke")
+    result != "ok" || matches!(action, "login" | "auth" | "share" | "share_create" | "share_revoke" | "share.create" | "share.revoke" | "password.change" | "token.create" | "token.revoke")
 }
 
 pub struct Event<'a> {
@@ -141,6 +141,45 @@ fn record_inner(data_dir: &Path, ev: &Event<'_>, max_bytes: u64, keep: usize, ag
         );
     }
     append(data_dir, &lines, max_bytes, keep);
+}
+
+/// One share creation or revocation (`share.create` / `share.revoke`), never aggregated. Extra
+/// fields beyond the usual ones: `kind` (`local`, `federated`, `public`), `id` (share id; only
+/// when it has a known prefix), `grantee` (user or `name@host`; omitted for public links).
+/// `path` must already be redacted by the caller (see `share_event_path`). Never pass a note
+/// title, URL or link secret.
+#[allow(clippy::too_many_arguments)]
+pub fn share_event(
+    data_dir: &Path,
+    action: &str,
+    actor: &str,
+    via: &str,
+    kind: &str,
+    id: Option<&str>,
+    grantee: Option<&str>,
+    path: Option<&str>,
+    result: &str,
+) {
+    let now = now_secs();
+    let id = id.filter(|i| ["us_", "pg_", "shl_"].iter().any(|p| i.starts_with(p))).map(|i| clean_field(i, 64));
+    let line = json!({
+        "ts": rfc3339(now),
+        "action": clean_field(action, 32),
+        "actor": clean_field(actor, 64),
+        "via": clean_field(via, 64),
+        "kind": clean_field(kind, 16),
+        "id": id,
+        "grantee": if kind == "public" { None } else { grantee.map(|g| clean_field(g, 128)) },
+        "path": path.map(|p| clean_field(p, 256)),
+        "result": clean_field(result, 32),
+        "ip": "-",
+    })
+    .to_string();
+    let mut guard = STATE.lock().unwrap_or_else(|p| p.into_inner());
+    let st = guard.get_or_insert_with(|| State { windows: HashMap::new() });
+    let mut lines = flush_expired(st, data_dir, now);
+    lines.push(line);
+    append(data_dir, &lines, MAX_LOG_BYTES, KEEP_FILES);
 }
 
 /// Write the summary lines of every aggregation window that is over, for all data dirs.

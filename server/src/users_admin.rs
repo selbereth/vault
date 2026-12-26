@@ -568,6 +568,7 @@ fn forget_token_meta(cfg: &mut Config, label: &str) {
 
 /// Issue a token for `user`. Refuses a duplicate label, an unknown user (a disabled user is
 /// refused too) and any grant the user does not hold ("a token cannot exceed its user").
+/// Empty `grants` (the default) make a token that inherits the user's current grants.
 /// Returns the plaintext token once; only its sha256 is stored. `expires_at` is a unix time.
 pub fn issue_token(
     cfg: &mut Config,
@@ -605,7 +606,9 @@ pub fn issue_token_by(
     for g in &grants {
         check_home_grant(cfg, user, &g.folder).map_err(|m| home_refusal_msg(&m))?;
     }
-    let reaches_home = intersect(&grants, &owner.grants).iter().any(|g| g.folder.is_empty() || home_owner(cfg, &g.folder).is_some_and(|o| o.eq_ignore_ascii_case(user)));
+    // No grants: the token inherits the user's grants live, so it reaches the home (even if the
+    // user holds no home grant yet); only the user themself may have one issued.
+    let reaches_home = grants.is_empty() || intersect(&grants, &owner.grants).iter().any(|g| g.folder.is_empty() || home_owner(cfg, &g.folder).is_some_and(|o| o.eq_ignore_ascii_case(user)));
     if reaches_home && !caller.is_some_and(|c| c.eq_ignore_ascii_case(user)) {
         return Err(VaultError::forbidden(format!(
             "a token that can reach the private home of '{user}' can only be issued by '{user}' themself; choose folders outside it (docs/PRIVATE-HOMES.md)"

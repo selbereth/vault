@@ -305,25 +305,38 @@ impl PeerGrants {
 /// The grants a peer user effectively holds (ACCESS-REQUESTS.md 6.5, T16): each stored row is
 /// intersected with its granter's CURRENT delegable grants, so a row shrinks or vanishes when
 /// the granter loses a grant or its `delegate` mark, or is disabled or deleted. Rows without
-/// `granted_by` (admin grants) are kept as they are. When the calling peer is only `introduced`
-/// every row is capped at `read`. The result keeps the row ids; one stored row can become
+/// `granted_by` (admin grants) are kept, but capped at `read` when the calling peer is only
+/// `introduced`: writing across such a peer needs the decision of the user who owns the folder. The result keeps the row ids; one stored row can become
 /// several narrower ones. Evaluated per call, so a race with an admin change resolves to deny.
 pub fn effective_grants(cfg: &Config, rows: Vec<PeerGrant>, peer_introduced: bool) -> Vec<PeerGrant> {
     let mut out = Vec::new();
     for row in rows {
+        let admin_row = row.granted_by.is_none();
         let mut parts = match &row.granted_by {
             None => vec![row],
             Some(granter) => {
                 let Some(u) = cfg.user(granter).filter(|u| u.is_active()) else { continue };
+                // D3: the owner of a home shares any path of it without a delegate flag. Their
+                // reach is their whole home, so the row's own access level is the cap.
+                if crate::config::home_owner(cfg, &row.folder).is_some_and(|o| o.eq_ignore_ascii_case(granter)) {
+                    // S23: the row dies when the owner's own grants no longer cover the folder.
+                    // F2: and the row never exceeds the owner's CURRENT access on the folder.
+                    let cap = u.grants.iter().filter(|g| paths::covers(&g.folder.to_ascii_lowercase(), &row.folder.to_ascii_lowercase())).map(|g| g.access).max();
+                    match cap {
+                        Some(cap) => { let mut r = row; r.access = r.access.min(cap); vec![r] }
+                        None => Vec::new(),
+                    }
+                } else {
                 let delegable = u.delegable_grants();
                 let stored = [Grant { folder: row.folder.clone(), access: row.access }];
                 crate::config::intersect(&stored, &delegable)
                     .into_iter()
                     .map(|g| PeerGrant { folder: g.folder, access: g.access, ..row.clone() })
                     .collect()
+                }
             }
         };
-        if peer_introduced {
+        if peer_introduced && admin_row {
             for p in &mut parts {
                 p.access = p.access.min(Access::Read);
             }
@@ -350,7 +363,7 @@ pub fn peer_private(cfg: &Config, rows: &[PeerGrant]) -> crate::config::Private 
             allow.push(l);
         }
     }
-    crate::config::Private { homes, allow }
+    crate::config::Private { homes, allow, rw: Vec::new() }
 }
 
 /// The grant that decides access to `rel`: among the grants covering it, the most specific
@@ -482,7 +495,7 @@ fn run_op(state: &AppState, octx: &OpsCtx, v: &Verified, host: &str, op: &str, b
     // Fresh from disk on every call. An unreadable file grants nothing (fail closed).
     let table = PeerGrants::load(&state.data_dir)?;
     // PROTOCOL 4 / ACCESS-REQUESTS 6.5: delegated rows are cut down to what the granting user
-    // may still delegate right now; an introduced peer never gets more than read.
+    // may still delegate right now; an admin row never gives an introduced peer more than read.
     let introduced = state.peer_registry.load(&state.data_dir)?.peer(&v.peer).is_some_and(|p| p.status == PeerStatus::Introduced);
     let grants = effective_grants(&state.config(), table.active_for(&actor, now), introduced);
     let token = Token {

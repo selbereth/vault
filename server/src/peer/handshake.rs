@@ -301,8 +301,14 @@ pub(crate) fn check_authority(cfg: &Config, headers: &HeaderMap) -> Result<()> {
     }
 }
 
+/// Names a peer alias must not take (decision D5: a local user name always wins, ignoring ASCII
+/// case). Valid aliases are lowercase only, so adding the lowercase form of each user name makes
+/// the registry's exact comparison catch `Alice` vs `sam` too. Every alias path in this file
+/// (accept, approve, alias route, incoming handshake default) goes through here.
 fn local_users(cfg: &Config) -> Vec<String> {
-    cfg.users.iter().map(|u| u.name.clone()).collect()
+    let mut v: Vec<String> = cfg.users.iter().map(|u| u.name.clone()).collect();
+    v.extend(cfg.users.iter().map(|u| u.name.to_ascii_lowercase()));
+    v
 }
 
 pub(crate) fn load_registry(state: &AppState) -> Result<Registry> {

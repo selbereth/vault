@@ -1,6 +1,6 @@
-//! Note-format check for configured folders (the inbox by default). Schema-driven (Q4): the
-//! rules come from `[[inbox_schema]]` entries in `vault.toml`; nothing about field names or
-//! values is hardcoded here except the built-in default used when the config has no entries.
+//! Note-format check for configured folders. Schema-driven (Q4): the
+//! rules come from `[[note_schema]]` entries in `vault.toml`; nothing about field names or
+//! values is hardcoded here (no entries means no check).
 //!
 //! Behaviour for a write to `path`:
 //! - The schema with the longest `folder` prefix covering `path` applies. No schema, a path that
@@ -18,33 +18,11 @@
 use serde_json::json;
 
 use crate::{
-    config::{Config, FieldKind, InboxSchema, SchemaField},
+    config::{Config, FieldKind, NoteSchema, SchemaField},
     error::{Result, VaultError},
     note, paths, util,
 };
 use std::path::Path;
-
-/// The built-in default, matching the vault's existing convention: notes under `inbox/` carry
-/// `from` (stamped by the server), `date` (today if missing), `type` (`status|question|todo|fyi`,
-/// default `fyi`) and `urgent` (default false).
-pub fn default_schema() -> InboxSchema {
-    InboxSchema {
-        folder: "inbox".to_string(),
-        enforce: true,
-        stamp_author: Some("from".to_string()),
-        fields: vec![
-            SchemaField { name: "date".into(), kind: FieldKind::Date, required: false, values: vec![], default: Some("today".into()) },
-            SchemaField {
-                name: "type".into(),
-                kind: FieldKind::Choice,
-                required: false,
-                values: ["status", "question", "todo", "fyi"].map(String::from).to_vec(),
-                default: Some("fyi".into()),
-            },
-            SchemaField { name: "urgent".into(), kind: FieldKind::Bool, required: false, values: vec![], default: Some("false".into()) },
-        ],
-    }
-}
 
 /// Validate one value against a field's kind.
 pub fn check_value(f: &SchemaField, v: &str) -> std::result::Result<(), String> {
@@ -87,11 +65,7 @@ pub fn check_default(f: &SchemaField, v: &str) -> std::result::Result<(), String
 
 /// The schema that applies to `path` (longest folder prefix). `schemas` empty means the built-in
 /// default.
-fn pick(schemas: &[InboxSchema], path: &str) -> Option<InboxSchema> {
-    if schemas.is_empty() {
-        let d = default_schema();
-        return paths::covers(&d.folder, path).then_some(d);
-    }
+fn pick(schemas: &[NoteSchema], path: &str) -> Option<NoteSchema> {
     schemas.iter().filter(|s| paths::covers(&s.folder, path)).max_by_key(|s| s.folder.len()).cloned()
 }
 
@@ -101,7 +75,7 @@ fn invalid(folder: &str, field: &str, reason: String) -> VaultError {
 }
 
 /// Pure check with an injected `today` (YYYY-MM-DD). See the module docs.
-pub fn check_with(schemas: &[InboxSchema], path: &str, content: &str, author: &str, today: &str) -> Result<Option<String>> {
+pub fn check_with(schemas: &[NoteSchema], path: &str, content: &str, author: &str, today: &str) -> Result<Option<String>> {
     if !path.ends_with(".md") {
         return Ok(None);
     }
@@ -169,18 +143,18 @@ pub fn check_with(schemas: &[InboxSchema], path: &str, content: &str, author: &s
     Ok(Some(format!("---{nl}{lines}---{nl}{content}")))
 }
 
-/// Built-in default schema, today's date. Kept for callers without a data dir.
+/// No schemas, today's date: never changes a note. Kept for callers without a data dir.
 pub fn check_write(path: &str, content: &str, author: &str) -> Result<Option<String>> {
     check_with(&[], path, content, author, &today())
 }
 
 /// Called by the store before a note is written (`write`, `edit`): reads the schemas from
 /// `<data_dir>/vault.toml` on every call (the config is already reloaded per request, so a
-/// change applies at once). An unreadable config falls back to the built-in default; the rest
+/// change applies at once). An unreadable config means no schemas; the rest
 /// of the server denies access in that case anyway.
 pub fn check_write_in(data_dir: &Path, path: &str, content: &str, author: &str) -> Result<Option<String>> {
     let cfg = Config::load(&data_dir.join("vault.toml")).unwrap_or_default();
-    check_with(&cfg.inbox_schema, path, content, author, &today())
+    check_with(&cfg.note_schema, path, content, author, &today())
 }
 
 fn today() -> String {

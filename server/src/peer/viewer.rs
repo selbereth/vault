@@ -185,9 +185,9 @@ fn bad_url(peer: &str) -> VaultError {
 pub fn share_create_on_mount(store: &Store, token: &Token, a: &Args) -> Result<Value> {
     let raw = a.path.as_deref().ok_or_else(|| VaultError::bad_request("path (or identifier) is required"))?;
     let full = paths::normalize(raw)?;
-    let m = mounts::resolve(&full).ok_or_else(|| VaultError::bad_request("not a mount path"))?;
+    let m = mounts::resolve_for(store, &full).ok_or_else(|| VaultError::bad_request("not a mount path"))?;
     // Scope first, then the option check; nothing has left this server yet.
-    mounts::check_scope(token, &full, Access::ReadWrite)?;
+    mounts::check_scope(&mounts::with_own_mounts(store.data_dir(), token), &full, Access::ReadWrite)?;
     let expiry = ShareExpiry::from_agent_args(a.expires_in_days, a.never)?;
     if m.remote_path.is_empty() {
         return Err(VaultError::bad_request("the root of a mount cannot be shared; share a note or a folder inside it"));
@@ -235,8 +235,8 @@ pub fn share_revoke_on_mount(store: &Store, token: &Token, a: &Args) -> Result<V
     let raw = a.path.as_deref().ok_or_else(|| VaultError::bad_request("path (or identifier) is required"))?;
     let id = a.id.as_deref().ok_or_else(|| VaultError::bad_request("id is required"))?;
     let full = paths::normalize(raw)?;
-    let m = mounts::resolve(&full).ok_or_else(|| VaultError::bad_request("not a mount path"))?;
-    mounts::check_scope(token, &full, Access::ReadWrite)?;
+    let m = mounts::resolve_for(store, &full).ok_or_else(|| VaultError::bad_request("not a mount path"))?;
+    mounts::check_scope(&mounts::with_own_mounts(store.data_dir(), token), &full, Access::ReadWrite)?;
     let ctx = mounts::ctx(store)?;
     let peer = ctx.peer_for(&token.user, &m.alias)?;
     let acting = ctx.acting_user(token);
@@ -259,6 +259,26 @@ fn fetch(ctx: &MountCtx, peer: &str, op: &'static str, acting: &str, body: Value
 
 fn reason_of(e: &VaultError) -> Option<&str> {
     e.details.as_ref().and_then(|d| d.get("reason")).and_then(Value::as_str)
+}
+
+/// The entries of a mounted folder for the sidebar, filtered like the folder page. Empty on any
+/// failure: the tree never turns a page into an error.
+pub(crate) fn tree_children(state: &AppState, token: &Token, alias: &str, rel: &str) -> Vec<(String, bool)> {
+    let Ok(ctx) = mounts::ctx(&state.store) else { return Vec::new() };
+    let Ok(peer) = ctx.peer_for(&token.user, alias) else { return Vec::new() };
+    let Ok(v) = fetch(&ctx, &peer.name, "list", &ctx.acting_user(token), json!({ "path": rel, "depth": 1 })) else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in v.get("entries").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
+        let (Some(p), Some(kind)) = (e.get("path").and_then(Value::as_str), e.get("kind").and_then(Value::as_str)) else { continue };
+        let Ok(p) = paths::normalize(p) else { continue };
+        // Only entries below this folder, so a peer cannot make the tree recurse.
+        let below = p.as_str().strip_prefix(rel).is_some_and(|r| r.starts_with('/'));
+        if !below || !token.grants.iter().any(|t| paths::related(&t.folder, &mounts::mount_path(alias, p.as_str()))) {
+            continue;
+        }
+        out.push((p.as_str().to_string(), kind == "dir"));
+    }
+    out
 }
 
 /// The page for a failed fetch. Revoked and unreachable mounts say so; every other failure
@@ -293,13 +313,15 @@ pub(crate) fn render_mount(state: &AppState, headers: &HeaderMap, access: &ViewA
     // A share link opens its own target on its own server and nothing on a mount.
     let ViewAccess::Session { token, user } = access else { return view::not_found() };
     let Ok(full) = paths::normalize(rel_req) else { return view::not_found() };
-    let Some(m) = mounts::resolve(&full) else { return view::not_found() };
+    let Some(m) = mounts::resolve_for(&state.store, &full) else { return view::not_found() };
     let raw = matches!(q.raw.as_deref(), Some("1") | Some("true"));
     let rel = m.remote_path.clone();
     let want_dir = rel_req.ends_with('/') || rel.is_empty();
 
     // 1. The session's own grants decide first. Without them the answer is the 404 page and no
     //    peer is asked (and the alias is not even looked up).
+    let scoped = mounts::with_own_mounts(&state.data_dir, token);
+    let token = &scoped;
     let related = token.grants.iter().any(|g| paths::related(&g.folder, &full));
     let covers_note = mounts::check_scope(token, &full, Access::Read).is_ok();
     if !related {
@@ -323,7 +345,7 @@ pub(crate) fn render_mount(state: &AppState, headers: &HeaderMap, access: &ViewA
     // 3. A note: fetch it. A path that turns out not to be a note falls through to a listing.
     if !want_dir && covers_note {
         match fetch(&ctx, &peer.name, "read", &acting, json!({ "path": rel })) {
-            Ok(v) => return note_view(headers, access, &m.alias, &peer.name, &v, raw),
+            Ok(v) => return note_view(state, headers, access, &m.alias, &peer.name, &v, raw),
             Err(e) if e.kind == Kind::NotFound => {}
             Err(e) => return failure_page(&e, &m.alias),
         }
@@ -334,12 +356,12 @@ pub(crate) fn render_mount(state: &AppState, headers: &HeaderMap, access: &ViewA
     // 4. A folder, or the mount root (the granted folders, from `grants`).
     if rel.is_empty() {
         return match fetch(&ctx, &peer.name, "grants", &acting, json!({})) {
-            Ok(v) => grants_view(headers, access, token, &m.alias, &peer.name, &v),
+            Ok(v) => grants_view(state, headers, access, token, &m.alias, &peer.name, &v),
             Err(e) => failure_page(&e, &m.alias),
         };
     }
     match fetch(&ctx, &peer.name, "list", &acting, json!({ "path": rel, "depth": 1 })) {
-        Ok(v) => folder_view(headers, access, token, &m.alias, &peer.name, &rel, &v),
+        Ok(v) => folder_view(state, headers, access, token, &m.alias, &peer.name, &rel, &v),
         Err(e) => failure_page(&e, &m.alias),
     }
 }
@@ -369,7 +391,7 @@ fn crumbs(alias: &str, rel: &str, is_dir: bool) -> String {
     format!("<nav class=\"crumbs\">{out}</nav>")
 }
 
-fn note_view(headers: &HeaderMap, access: &ViewAccess, alias: &str, peer: &str, v: &Value, raw: bool) -> Response {
+fn note_view(state: &AppState, headers: &HeaderMap, access: &ViewAccess, alias: &str, peer: &str, v: &Value, raw: bool) -> Response {
     let content = v.get("content").and_then(Value::as_str).unwrap_or("");
     if raw {
         return view::respond_bytes(StatusCode::OK, "text/plain; charset=utf-8", content.as_bytes().to_vec(), &[]);
@@ -400,10 +422,11 @@ fn note_view(headers: &HeaderMap, access: &ViewAccess, alias: &str, peer: &str, 
         raw = view::esc(&raw_href),
         fm = fm_html,
     );
-    view::page_response(headers, access, &title, &page)
+    let side = view::sidebar(state, access, &mounts::mount_path(alias, path));
+    view::page_response_side(headers, access, &title, "", &page, &side)
 }
 
-fn dir_page(headers: &HeaderMap, access: &ViewAccess, alias: &str, peer: &str, rel: &str, rows: Vec<(String, String)>) -> Response {
+fn dir_page(state: &AppState, headers: &HeaderMap, access: &ViewAccess, alias: &str, peer: &str, rel: &str, rows: Vec<(String, String)>) -> Response {
     let mut items = String::new();
     for (href, label) in rows {
         items.push_str(&format!("<li><a href=\"{}\">{}</a></li>", view::esc(&href), view::esc(&label)));
@@ -418,10 +441,12 @@ fn dir_page(headers: &HeaderMap, access: &ViewAccess, alias: &str, peer: &str, r
         banner = banner(alias, peer),
         title = view::esc(&title),
     );
-    view::page_response(headers, access, &title, &page)
+    let current = if rel.is_empty() { format!("@{alias}") } else { mounts::mount_path(alias, rel) };
+    let side = view::sidebar(state, access, &current);
+    view::page_response_side(headers, access, &title, "", &page, &side)
 }
 
-fn grants_view(headers: &HeaderMap, access: &ViewAccess, token: &Token, alias: &str, peer: &str, v: &Value) -> Response {
+fn grants_view(state: &AppState, headers: &HeaderMap, access: &ViewAccess, token: &Token, alias: &str, peer: &str, v: &Value) -> Response {
     let mut rows = Vec::new();
     for g in v.get("grants").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
         let Some(folder) = g.get("folder").and_then(Value::as_str) else { continue };
@@ -434,10 +459,10 @@ fn grants_view(headers: &HeaderMap, access: &ViewAccess, token: &Token, alias: &
         let href = if folder.is_empty() { format!("/view/@{alias}/") } else { format!("/view/@{alias}/{}/", render::encode_path(folder)) };
         rows.push((href, label));
     }
-    dir_page(headers, access, alias, peer, "", rows)
+    dir_page(state, headers, access, alias, peer, "", rows)
 }
 
-fn folder_view(headers: &HeaderMap, access: &ViewAccess, token: &Token, alias: &str, peer: &str, rel: &str, v: &Value) -> Response {
+fn folder_view(state: &AppState, headers: &HeaderMap, access: &ViewAccess, token: &Token, alias: &str, peer: &str, rel: &str, v: &Value) -> Response {
     let mut rows = Vec::new();
     for e in v.get("entries").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
         let (Some(p), Some(kind)) = (e.get("path").and_then(Value::as_str), e.get("kind").and_then(Value::as_str)) else { continue };
@@ -453,5 +478,5 @@ fn folder_view(headers: &HeaderMap, access: &ViewAccess, token: &Token, alias: &
             rows.push((format!("/view/@{alias}/{}", render::encode_path(p)), name.to_string()));
         }
     }
-    dir_page(headers, access, alias, peer, rel, rows)
+    dir_page(state, headers, access, alias, peer, rel, rows)
 }

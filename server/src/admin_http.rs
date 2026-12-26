@@ -413,6 +413,7 @@ fn token_json(t: &ua::TokenInfo) -> Value {
     json!({
         "label": t.label, "user": t.user, "expires_at": t.expires_at, "created_at": t.created_at,
         "answer_access": t.answer_access,
+        "inherits_user_grants": t.grants.is_empty(),
         "grants": t.grants.iter().map(|g| json!({ "folder": g.folder, "access": ua::access_word(g.access) })).collect::<Vec<_>>(),
     })
 }
@@ -862,12 +863,15 @@ pub(crate) fn h_tokens_new(tx: &mut Tx, b: &Value, _q: &HashMap<String, String>,
         }
         v
     } else {
-        // Default grants: the user's own, minus any private home when someone else issues it.
-        let mut g = user.grants.clone();
-        if !tx.actor.eq_ignore_ascii_case(n) {
+        // No grants: the token inherits the user's current grants (live). Issued by someone
+        // else it cannot reach the private home, so the default is the user's other folders.
+        if tx.actor.eq_ignore_ascii_case(n) {
+            Vec::new()
+        } else {
+            let mut g = user.grants.clone();
             g.retain(|x| crate::config::home_owner(&tx.cfg, &x.folder).is_none());
+            g
         }
-        g
     };
     let expires = match (opt_u64(b, "expires_at")?, opt_u64(b, "expires_in_days")?) {
         (Some(_), Some(_)) => return Err(VaultError::bad_request("send expires_at or expires_in_days, not both")),

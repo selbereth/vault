@@ -14,6 +14,7 @@
 pub mod answer;
 pub mod inbound;
 pub mod model;
+pub mod offers;
 pub mod outbound;
 pub mod store;
 pub mod view;
@@ -36,7 +37,7 @@ pub struct Answerer<'a> {
     pub user: &'a str,
     /// `u2` or `agent:<token label>`.
     pub by: &'a str,
-    /// `viewer`, `mcp` or `inbox`.
+    /// `viewer` or `mcp`.
     pub via: &'a str,
     /// U2's own cap in days (policy `max_duration_days`).
     pub max_duration_days: Option<u64>,
@@ -94,7 +95,7 @@ pub fn answer_grant(
         return Err(VaultError::forbidden("the requesting server is not a known peer").with_details(serde_json::json!({ "reason": "peer_unknown" })));
     };
     let checked = model::check_delegation(
-        &model::DelegationInput { cfg, granter: ans.user, peer_active: peer.status == PeerStatus::Active, max_duration_days: ans.max_duration_days, now },
+        &model::DelegationInput { cfg, granter: ans.user, key_verified: peer.status == PeerStatus::Active || peer.key_confirmed_by_user, max_duration_days: ans.max_duration_days, now },
         wishes,
         duration_days,
     )?;
@@ -212,6 +213,7 @@ pub fn forget_user(data_dir: &Path, name: &str, now: u64) -> Result<ForgetReport
             store.save(crate::peer::mounts::USER_ALIASES_FILE, &aliases)?;
         }
         forget_policy(&store, name)?;
+        offers::forget_user(&store, name)?;
     }
     for r in &notify {
         if let Err(e) = inbound::rewrite_note(data_dir, r) {
@@ -260,6 +262,7 @@ pub fn prune_introduced(store: &AccessStore, data_dir: &Path, reg: &mut Registry
     keep_hosts.extend(inc.requests.iter().chain(silent.requests.iter()).filter(|r| live(r.status)).map(|r| r.from_server.clone()));
     keep_hosts.extend(out.requests.iter().filter(|r| live(r.status)).map(|r| r.to_server.clone()));
     keep_hosts.extend(grants.grants.iter().filter(|g| g.active_at(now)).filter_map(|g| g.grantee.rsplit_once('@').map(|(_, h)| h.to_string())));
+    keep_hosts.extend(offers::live_hosts(store, now)?);
     let stale = |p: &crate::peer::registry::Peer| {
         p.status == PeerStatus::Introduced
             && !keep_hosts.contains(&p.name)

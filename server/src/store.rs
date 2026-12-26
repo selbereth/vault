@@ -13,6 +13,7 @@
 //! unreachable by any path. If the notes root is a separate mount (EXDEV), the move falls
 //! back to copy + fsync + rename + remove (`move_file`).
 
+use crate::hooks::{Change, Kind};
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
@@ -136,6 +137,8 @@ pub struct Store {
     limits: Mutex<Arc<Limits>>,
     /// Measured notes usage per user (when, bytes), see `Store::check_quota`.
     usage: Mutex<HashMap<String, (Instant, u64)>>,
+    /// Told about every successful change (see `hooks`). Must not block.
+    listener: std::sync::OnceLock<Box<dyn Fn(Change) + Send + Sync>>,
 }
 
 #[derive(Default)]
@@ -146,8 +149,9 @@ struct LinkCache {
 }
 
 fn cached_cost(path: &Path, c: &Cached) -> usize {
-    let links = c.parsed.as_ref().map_or(0, |(title, links)| {
+    let links = c.parsed.as_ref().map_or(0, |(title, permalink, links)| {
         title.as_ref().map_or(0, String::len)
+            + permalink.as_ref().map_or(0, String::len)
             + links
                 .iter()
                 .map(|l| 120 + l.target.len() + l.alias.as_ref().map_or(0, String::len) + l.heading.as_ref().map_or(0, String::len))
@@ -160,7 +164,7 @@ fn cached_cost(path: &Path, c: &Cached) -> usize {
 struct Cached {
     key: (i64, i64, i64, i64, u64, u64),
     /// None when the file is unusable for linking (not UTF-8, or too large).
-    parsed: Option<(Option<String>, Arc<Vec<note::WikiLink>>)>,
+    parsed: Option<(Option<String>, Option<String>, Arc<Vec<note::WikiLink>>)>,
 }
 
 fn file_key(m: &fs::Metadata) -> (i64, i64, i64, i64, u64, u64) {
@@ -237,6 +241,8 @@ pub struct BacklinksResult {
 pub struct IndexEntry {
     pub rel: String,
     pub title: Option<String>,
+    /// Lowercase front-matter `permalink` (without `.md`), if any.
+    pub permalink: Option<String>,
     pub links: Arc<Vec<note::WikiLink>>,
 }
 
@@ -248,6 +254,15 @@ pub struct LinkIndex {
     by_stem: HashMap<String, Vec<usize>>,
     by_path: HashMap<String, Vec<usize>>,
     by_title: HashMap<String, Vec<usize>>,
+    /// Fallback tiers (only used when the exact tiers find nothing).
+    by_permalink: HashMap<String, Vec<usize>>,
+    by_folder_note: HashMap<String, Vec<usize>>,
+    lower_paths: std::sync::OnceLock<Vec<String>>,
+}
+
+/// Strip one leading `memory/` (Basic Memory project prefix).
+fn strip_memory(s: &str) -> &str {
+    s.strip_prefix("memory/").unwrap_or(s)
 }
 
 /// Lowercased link target without a trailing `.md`. Safe on any UTF-8 text.
@@ -264,16 +279,48 @@ impl LinkIndex {
         let mut by_stem: HashMap<String, Vec<usize>> = HashMap::new();
         let mut by_path: HashMap<String, Vec<usize>> = HashMap::new();
         let mut by_title: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_permalink: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_folder_note: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, e) in entries.iter().enumerate() {
             let noext = e.rel.strip_suffix(".md").unwrap_or(&e.rel).to_lowercase();
             let stem = noext.rsplit('/').next().unwrap_or("").to_string();
-            by_stem.entry(stem).or_default().push(i);
+            by_stem.entry(stem.clone()).or_default().push(i);
+            if let Some((dir, _)) = noext.rsplit_once('/') {
+                if dir.rsplit('/').next() == Some(stem.as_str()) {
+                    by_folder_note.entry(dir.to_string()).or_default().push(i);
+                }
+            }
             by_path.entry(noext).or_default().push(i);
+            if let Some(p) = &e.permalink {
+                by_permalink.entry(strip_memory(p).to_string()).or_default().push(i);
+            }
             if let Some(t) = &e.title {
                 by_title.entry(t.clone()).or_default().push(i);
             }
         }
-        LinkIndex { entries, by_stem, by_path, by_title }
+        LinkIndex { entries, by_stem, by_path, by_title, by_permalink, by_folder_note, lower_paths: std::sync::OnceLock::new() }
+    }
+
+    /// Fallback tiers, tried in order; the first tier with hits wins (all its hits returned).
+    fn fallback(&self, t: &str) -> Vec<usize> {
+        let t = t.trim_matches('/');
+        if t.is_empty() {
+            return vec![];
+        }
+        if let Some(v) = self.by_permalink.get(strip_memory(t)) {
+            return v.clone();
+        }
+        if let Some(v) = self.by_folder_note.get(t) {
+            return v.clone();
+        }
+        let lower = self.lower_paths.get_or_init(|| {
+            self.entries
+                .iter()
+                .map(|e| e.rel.strip_suffix(".md").unwrap_or(&e.rel).to_lowercase())
+                .collect()
+        });
+        let suffix = format!("/{t}");
+        lower.iter().enumerate().filter(|(_, p)| p.ends_with(&suffix)).map(|(i, _)| i).collect()
     }
 
     /// Paths of the notes `target` refers to, in index order.
@@ -287,6 +334,9 @@ impl LinkIndex {
             if let Some(v) = m.get(&t) {
                 idx.extend(v);
             }
+        }
+        if idx.is_empty() {
+            idx = self.fallback(&t);
         }
         idx.sort_unstable();
         idx.dedup();
@@ -419,7 +469,39 @@ pub(crate) fn access_for(token: &Token, rel: &str) -> Option<Access> {
         .max()
 }
 
+/// True when `token` is a local user and `rel` lies in ANOTHER user's home. Such a path is only
+/// reachable through a share (`Store::with_shares`); writes there need a readwrite share
+/// (`Store::with_rw_shares`, `Private::rw`). Peer
+/// principals (`name@host`) are not local users, so their delegated home grants are unaffected.
+fn foreign_home(token: &Token, rel: &str) -> bool {
+    let me = token.user.to_ascii_lowercase();
+    let head = rel.split('/').next().unwrap_or("").to_ascii_lowercase();
+    !head.is_empty() && head != me && token.private.homes.contains(&me) && token.private.homes.contains(&head)
+}
+
+/// Whose quota a write to `rel` uses: the home owner's, for another local user (`foreign_home`)
+/// and for a person on another server (`name@host`) writing into a home.
+fn billed_to_owner(token: &Token, rel: &str) -> bool {
+    let head = rel.split('/').next().unwrap_or("").to_ascii_lowercase();
+    foreign_home(token, rel) || (token.user.contains('@') && token.private.homes.contains(&head))
+}
+
+fn needs_checksum(rel: &str) -> VaultError {
+    VaultError::conflict(format!(
+        "'{rel}' already exists: read the note first, then pass the checksum from that read as expected_checksum to change it (replacing a note without a checksum is not allowed; append and creating a new note need none)"
+    ))
+}
+
+fn stale_checksum(rel: &str) -> VaultError {
+    VaultError::conflict(format!(
+        "checksum mismatch for '{rel}': it changed since you read it; read it again and pass the new checksum as expected_checksum"
+    ))
+}
+
 fn require(token: &Token, rel: &str, need: Access) -> Result<()> {
+    if need == Access::ReadWrite && foreign_home(token, rel) && !token.private.rw_covers(rel) {
+        return Err(VaultError::forbidden(format!("'{rel}' is shared with you read-only")));
+    }
     match access_for(token, rel) {
         Some(have) if have >= need => Ok(()),
         Some(_) => Err(VaultError::forbidden(format!(
@@ -569,7 +651,25 @@ impl Store {
             cache: Mutex::new(LinkCache::default()),
             limits: Mutex::new(Arc::new(Limits::default())),
             usage: Mutex::new(HashMap::new()),
+            listener: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Set the one change listener. Later calls are ignored.
+    pub fn on_change(&self, f: Box<dyn Fn(Change) + Send + Sync>) {
+        let _ = self.listener.set(f);
+    }
+
+    fn changed(&self, token: &Token, kind: Kind, path: &str, from: Option<&str>) {
+        if let Some(f) = self.listener.get() {
+            f(Change { kind, path: path.to_string(), from: from.map(str::to_string), actor: token.user.clone() });
+        }
+    }
+
+    /// True when `token` may read the note path `rel` (grants and private homes; the note need
+    /// not exist).
+    pub(crate) fn can_read(&self, token: &Token, rel: &str) -> bool {
+        require(token, rel, Access::Read).is_ok()
     }
 
     /// Replace the config-dependent limits (the server calls this after every config load).
@@ -600,37 +700,75 @@ impl Store {
             .collect();
         folders.sort_unstable();
         folders.dedup();
+        // Shared paths of other users' homes never count here: usage stays with the owner (S8).
+        let me = token.user.to_ascii_lowercase();
+        let mut private = token.private.clone();
+        if private.homes.contains(&me) {
+            private.allow.retain(|a| a.split('/').next() == Some(me.as_str()));
+        }
         let roots = folders.clone();
         folders.retain(|f| !roots.iter().any(|o| o != f && paths::covers(o, f)));
         let mut seen = 0usize;
         let total: u64 = folders
             .iter()
-            .map(|f| dir_bytes(&if f.is_empty() { self.root.clone() } else { self.root.join(f) }, f, &token.private, &mut seen))
+            .map(|f| dir_bytes(&if f.is_empty() { self.root.clone() } else { self.root.join(f) }, f, &private, &mut seen))
             .sum();
         self.usage.lock().unwrap_or_else(|e| e.into_inner()).insert(token.user.clone(), (Instant::now(), total));
         total
     }
 
     /// Refuse a write that grows the user's notes beyond the quota.
-    fn check_quota(&self, token: &Token, growth: u64) -> Result<()> {
+    ///
+    /// A write into another user's home (only possible through a readwrite share) is charged to
+    /// the OWNER of that home: the owner's quota applies, and the owner's home usage is measured
+    /// (cached under the key `@<owner>`, see `usage_key`).
+    fn check_quota(&self, token: &Token, rel: &str, growth: u64) -> Result<()> {
         if growth == 0 {
             return Ok(());
         }
         let lim = self.limits();
-        let quota = lim.quotas.get(&token.user).copied().unwrap_or(lim.default_quota_bytes);
+        let (user, owner_token);
+        let counted: &Token = if billed_to_owner(token, rel) {
+            user = rel.split('/').next().unwrap_or("").to_ascii_lowercase();
+            owner_token = Token {
+                label: format!("quota:{user}"),
+                user: format!("@{user}"),
+                sha256: String::new(),
+                grants: vec![crate::config::Grant { folder: user.clone(), access: Access::ReadWrite }],
+                private: Default::default(),
+            };
+            &owner_token
+        } else {
+            user = token.user.clone();
+            token
+        };
+        let quota = lim.quotas.get(&user).copied().unwrap_or(lim.default_quota_bytes);
         if quota == 0 {
             return Ok(());
         }
-        let used = self.usage_of(token);
+        let used = self.usage_of(counted);
         if used.saturating_add(growth) > quota {
+            if billed_to_owner(token, rel) {
+                return Err(VaultError::quota_exceeded("the owner's storage is full; this write was not saved"));
+            }
             return Err(VaultError::quota_exceeded(format!(
                 "storage quota reached for user '{}': {} KiB used of {} KiB; delete notes or ask the admin to raise quota_mb",
-                token.user,
+                user,
                 used / 1024,
                 quota / 1024
             )));
         }
         Ok(())
+    }
+
+    /// Key of the usage cache entry a write to `rel` counts against: the owner's `@<owner>` for a
+    /// path in another user's home, else the principal's own user.
+    fn usage_key(token: &Token, rel: &str) -> String {
+        if billed_to_owner(token, rel) {
+            format!("@{}", rel.split('/').next().unwrap_or("").to_ascii_lowercase())
+        } else {
+            token.user.clone()
+        }
     }
 
     fn note_growth(&self, user: &str, growth: u64) {
@@ -639,8 +777,107 @@ impl Store {
         }
     }
 
+    /// After a write: add the growth to the writer's entry and drop the entries of the home's
+    /// owner (`<owner>` and `@<owner>`), so neither side sees stale usage.
+    fn after_write(&self, token: &Token, rel: &str, growth: u64) {
+        self.note_growth(&Self::usage_key(token, rel), growth);
+        let home = rel.split('/').next().unwrap_or("").to_ascii_lowercase();
+        if home.is_empty() {
+            return;
+        }
+        let mut g = self.usage.lock().unwrap_or_else(|e| e.into_inner());
+        g.remove(&format!("@{home}"));
+        g.retain(|k, _| !k.eq_ignore_ascii_case(&home));
+    }
+
     fn forget_usage(&self, user: &str) {
         self.usage.lock().unwrap_or_else(|e| e.into_inner()).remove(user);
+    }
+
+    /// The principal `token` with the paths other local users shared with it (S8). Read only:
+    /// each live share path (`user_shares::active_paths_for`) opens in `private.allow` and gets a
+    /// `read` grant, and `require` refuses every write in another user's home. A stored token
+    /// (declared grants found in `cfg.tokens` by label) gets every share when it has no declared grants
+    /// (it inherits the user's) or is not narrower
+    /// than its user (each user grant, folder and level, is covered by some token grant; `""`
+    /// readwrite covers all). A token that omits any user grant is deliberately narrowed: it gets
+    /// a share only when one of its own declared grants covers the path. Reading only; writes use
+    /// `rw_shares_for_principal`.
+    /// A session principal gets every live share. No shares: the token comes back unchanged.
+    pub fn shares_for_principal(&self, cfg: &crate::config::Config, token: &Token, now: u64) -> Vec<String> {
+        self.scoped_shares(cfg, token, now).0.into_iter().map(|(p, _)| p).collect()
+    }
+
+    /// The live shares of the principal with their effective access (min of the share's access
+    /// and the owner's current access), after the token-scope rule above, and whether the
+    /// principal is a FULL one (a session, or a stored token that is not narrowed).
+    fn scoped_shares(&self, cfg: &crate::config::Config, token: &Token, now: u64) -> (Vec<(String, Access)>, bool) {
+        let mut paths = crate::user_shares::active_shares_for(cfg, self, &token.user, now);
+        let is_full = is_full_principal(cfg, token);
+        if !is_full {
+            match cfg.tokens.iter().find(|t| t.label == token.label && t.user == token.user) {
+                Some(t) => paths.retain(|(p, _)| t.grants.iter().any(|g| paths::covers(&g.folder, p))),
+                // Fail closed: not a stored token and not a full session principal.
+                None => paths.clear(),
+            }
+        }
+        (paths, is_full)
+    }
+
+    /// Paths shared READWRITE with the principal that work right now. Strict: only a full
+    /// principal (A4) that itself holds a readwrite grant gets any; a narrowed or read-only token
+    /// gets none, and a share whose owner currently has only read access on it is read-only.
+    pub fn rw_shares_for_principal(&self, cfg: &crate::config::Config, token: &Token, now: u64) -> Vec<String> {
+        if !token.grants.iter().any(|g| g.access == Access::ReadWrite) {
+            return Vec::new();
+        }
+        let (rows, full) = self.scoped_shares(cfg, token, now);
+        if !full {
+            return Vec::new();
+        }
+        let mut out: Vec<String> = Vec::new();
+        for (p, a) in rows {
+            if a == Access::ReadWrite && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// `with_shares` plus write reach: each readwrite share (`rw_shares_for_principal`) also gets a
+    /// readwrite grant and is listed in `private.rw`, which lets `require` accept writes there.
+    /// Everything else in the principal stays as `with_shares` makes it. Callers must still keep
+    /// every op inside the share (root, move and path rules live in `api::local_owner_write`).
+    pub fn with_rw_shares(&self, cfg: &crate::config::Config, token: &Token, now: u64) -> Result<Token> {
+        let mut out = self.with_shares(cfg, token, now)?;
+        for p in self.rw_shares_for_principal(cfg, token, now) {
+            out.grants.push(crate::config::Grant { folder: p.clone(), access: Access::ReadWrite });
+            let l = match p.split_once('/') {
+                Some((h, rest)) => format!("{}/{rest}", h.to_ascii_lowercase()),
+                None => p.to_ascii_lowercase(),
+            };
+            if !out.private.rw.contains(&l) {
+                out.private.rw.push(l);
+            }
+        }
+        Ok(out)
+    }
+
+    /// See `shares_for_principal`; applies the paths to the principal. Read only: use
+    /// `with_rw_shares` for writes.
+    pub fn with_shares(&self, cfg: &crate::config::Config, token: &Token, now: u64) -> Result<Token> {
+        let paths = self.shares_for_principal(cfg, token, now);
+        if paths.is_empty() {
+            return Ok(token.clone());
+        }
+        let mut out = token.clone();
+        out.private = crate::config::Private::for_user_with_shares(cfg, &token.user, &paths);
+        for p in &paths {
+            if !out.grants.iter().any(|g| g.access == Access::Read && g.folder == *p) {
+                out.grants.push(crate::config::Grant { folder: p.clone(), access: Access::Read });
+            }
+        }
+        Ok(out)
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -806,6 +1043,13 @@ impl Store {
             }
             return Ok((rel, "note"));
         }
+        // Any other single file the store serves (png, pdf, ...): same read check and symlink
+        // canonicalization as notes; a folder or a missing path falls through to the folder rule.
+        if let Ok(abs) = self.file_target(token, &rel, Access::Read) {
+            if abs.is_file() {
+                return Ok((rel, "file"));
+            }
+        }
         let abs = self.dir_target(token, &rel)?;
         if !abs.is_dir() {
             return Err(VaultError::not_found(format!("no folder '{rel}'")));
@@ -856,6 +1100,20 @@ impl Store {
         Ok(ListResult { folder, entries })
     }
 
+    /// Bytes of one existing file of any type (share kind `"file"`), under the same read check and
+    /// symlink canonicalization as notes. Capped at 32 MiB.
+    pub fn read_file_bytes(&self, token: &Token, path: &str) -> Result<Vec<u8>> {
+        let rel = paths::normalize(path)?;
+        if rel.is_empty() {
+            return Err(VaultError::bad_request("a file path is required"));
+        }
+        let abs = self.file_target(token, &rel, Access::Read)?;
+        if !abs.is_file() {
+            return Err(VaultError::not_found(format!("no file '{rel}'")));
+        }
+        read_capped(32 * 1024 * 1024, &abs, &rel)
+    }
+
     pub fn read(&self, token: &Token, path: &str) -> Result<ReadResult> {
         let rel = paths::note_path(path)?;
         let abs = self.file_target(token, &rel, Access::Read)?;
@@ -901,11 +1159,13 @@ impl Store {
                         None
                     } else {
                         fs::read(&abs).ok().and_then(|b| String::from_utf8(b).ok()).map(|content| {
-                            let title = note::split_frontmatter(&content)
-                                .0
-                                .get("title")
-                                .map(|t| t.trim().to_lowercase());
-                            (title, Arc::new(note::wikilinks(&content)))
+                            let fm = note::split_frontmatter(&content).0;
+                            let title = fm.get("title").map(|t| t.trim().to_lowercase());
+                            let permalink = fm
+                                .get("permalink")
+                                .map(|p| clean_target(p).trim_matches('/').to_string())
+                                .filter(|p| !p.is_empty());
+                            (title, permalink, Arc::new(note::wikilinks(&content)))
                         })
                     };
                     let c = Cached { key, parsed };
@@ -922,8 +1182,8 @@ impl Store {
                     c
                 }
             };
-            if let Some((title, links)) = cached.parsed {
-                out.push(IndexEntry { rel, title, links });
+            if let Some((title, permalink, links)) = cached.parsed {
+                out.push(IndexEntry { rel, title, permalink, links });
             }
         }
         Ok(LinkIndex::new(out))
@@ -1136,6 +1396,8 @@ impl Store {
 
     /// Like `write`, with `must_be_absent` checked under the same lock as the write itself: a
     /// note that exists (even one created a moment ago) is a conflict (SR5 #7).
+    /// Replacing an EXISTING note needs `expected` = its current checksum for every principal
+    /// (concurrent agents); appending and creating a new note need none.
     pub fn write_cond(
         &self,
         token: &Token,
@@ -1158,6 +1420,9 @@ impl Store {
         if must_be_absent && (exists || abs.symlink_metadata().is_ok()) {
             return Err(VaultError::conflict(format!("the note '{rel}' already exists")));
         }
+        if exists && !append && expected.is_none() {
+            return Err(needs_checksum(&rel));
+        }
         // The old content is only needed to append or to check a checksum.
         let existing = if exists && (append || expected.is_some()) {
             Some(read_capped(self.limits().max_note_bytes, &abs, &rel)?)
@@ -1167,12 +1432,7 @@ impl Store {
         if let Some(exp) = expected {
             match &existing {
                 Some(b) if sha256_hex(b) == exp => {}
-                Some(b) => {
-                    return Err(VaultError::conflict(format!(
-                        "checksum mismatch for '{rel}': current is {}",
-                        sha256_hex(b)
-                    )))
-                }
+                Some(_) => return Err(stale_checksum(&rel)),
                 None => {
                     return Err(VaultError::conflict(format!(
                         "expected a checksum for '{rel}', but the note does not exist"
@@ -1193,14 +1453,15 @@ impl Store {
             return Err(too_large(self.limits().max_note_bytes, &rel));
         }
         let growth = (bytes.len() as u64).saturating_sub(old_len);
-        self.check_quota(token, growth)?;
+        self.check_quota(token, &rel, growth)?;
         if let Ok(text) = std::str::from_utf8(&bytes) {
             if let Some(replaced) = status::check_write_in(&self.data_dir, &rel, text, &token.user)? {
                 bytes = replaced.into_bytes();
             }
         }
         write_atomic(&abs, &bytes)?;
-        self.note_growth(&token.user, growth);
+        self.after_write(token, &rel, growth);
+        self.changed(token, if created { Kind::Created } else { Kind::Updated }, &rel, None);
         Ok(WriteResult { path: rel, checksum: sha256_hex(&bytes), created, appended: append })
     }
 
@@ -1222,9 +1483,7 @@ impl Store {
         if let Some(exp) = expected {
             let current = sha256_hex(&bytes);
             if current != exp {
-                return Err(VaultError::conflict(format!(
-                    "checksum mismatch for '{rel}': current is {current}"
-                )));
+                return Err(stale_checksum(&rel));
             }
         }
         if old.is_empty() {
@@ -1241,15 +1500,19 @@ impl Store {
                 "old text matches {count} places; include more surrounding context"
             )));
         }
+        if expected.is_none() {
+            return Err(needs_checksum(&rel));
+        }
         let updated = text.replacen(old, new, 1);
         if updated.len() > self.limits().max_note_bytes {
             return Err(too_large(self.limits().max_note_bytes, &rel));
         }
         let updated = status::check_write_in(&self.data_dir, &rel, &updated, &token.user)?.unwrap_or(updated);
         let growth = (updated.len() as u64).saturating_sub(text.len() as u64);
-        self.check_quota(token, growth)?;
+        self.check_quota(token, &rel, growth)?;
         write_atomic(&abs, updated.as_bytes())?;
-        self.note_growth(&token.user, growth);
+        self.after_write(token, &rel, growth);
+        self.changed(token, Kind::Updated, &rel, None);
         Ok(EditResult {
             path: rel,
             checksum: sha256_hex(updated.as_bytes()),
@@ -1280,7 +1543,8 @@ impl Store {
         // A symlinked note: trash the link itself, not its (granted) target.
         let victim = if self.is_symlink(&rel) { self.root.join(&rel) } else { abs };
         self.move_to_trash(&victim)?;
-        self.forget_usage(&token.user);
+        self.forget_usage(&Self::usage_key(token, &rel));
+        self.changed(token, Kind::Deleted, &rel, None);
         Ok(DeleteResult { path: rel, deleted: true })
     }
 
@@ -1326,12 +1590,13 @@ impl Store {
                 )));
             }
             self.move_to_trash(&dst)?;
-            self.forget_usage(&token.user);
+            self.forget_usage(&Self::usage_key(token, &to_rel));
         }
         if let Some(parent) = dst.parent() {
             create_private_dirs(parent)?;
         }
         fs::rename(&src, &dst)?;
+        self.changed(token, Kind::Moved, &to_rel, Some(&from_rel));
         Ok(MoveResult { from: from_rel, to: to_rel, overwritten })
     }
 }
@@ -1393,5 +1658,21 @@ mod move_file_tests {
         let d = dir("other");
         let r = move_file_with(&d.join("nope"), &d.join("x"), |a, b| fs::rename(a, b));
         assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+}
+
+/// A FULL principal: the user's own session, or a stored token that is not narrowed (it declares
+/// no grants and so inherits the user's, or its grants cover every one of them).
+pub fn is_full_principal(cfg: &crate::config::Config, token: &Token) -> bool {
+    match cfg.tokens.iter().find(|t| t.label == token.label && t.user == token.user) {
+        Some(t) => {
+            t.grants.is_empty()
+                || cfg.users.iter().find(|u| u.name.eq_ignore_ascii_case(&token.user)).is_some_and(|u| {
+                    // At least one user grant: "all covered" is vacuously true for a user with none.
+                    !u.grants.is_empty()
+                        && u.grants.iter().all(|ug| t.grants.iter().any(|tg| paths::covers(&tg.folder, &ug.folder) && tg.access >= ug.access))
+                })
+        }
+        None => token.label == format!("session:{}", token.user),
     }
 }

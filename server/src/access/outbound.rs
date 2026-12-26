@@ -17,11 +17,11 @@
 //! signature nonce cache, and applying the same answer twice is idempotent.
 //!
 //! On a grant: the requester gets a mount alias (introduced peers: the user's own alias, see
-//! `peer::mounts::UserAliases`; no other S1 user can resolve it) and an answer note (inbox
-//! `to-<u1>/` when that folder exists, else `access-answers/<u1>/`). Text that came from S2 (the
+//! `peer::mounts::UserAliases`; no other S1 user can resolve it) and an answer note
+//! (`access-answers/<u1>/`). Text that came from S2 (the
 //! message, folder names) is quoted and flagged untrusted.
 //!
-//! Across an unpaired server only `read` can be requested (`readwrite_needs_pairing`).
+//! Both levels can be requested from any server; the other side decides what it gives.
 
 use std::{
     path::{Path, PathBuf},
@@ -228,9 +228,8 @@ async fn send_inner(ctx: &OutCtx, a: SendArgs, now: u64) -> Result<Sent> {
     if known.as_ref().is_some_and(|p| p.status == PeerStatus::Revoked) {
         return Err(out_err("peer_revoked", "that server is revoked here").with_peer(&host));
     }
-    let peer_active = known.as_ref().is_some_and(|p| p.status == PeerStatus::Active);
-    // Level rule first: readwrite across an unpaired server never leaves this server.
-    check_level(&cfg.access, a.level, peer_active)?;
+    // Level rule first: a level switched off here never leaves this server.
+    check_level(&cfg.access, a.level)?;
     let (public, fingerprint) = match &known {
         Some(p) => (p.public.clone(), p.fingerprint.clone()),
         None => {
@@ -276,7 +275,7 @@ async fn send_inner(ctx: &OutCtx, a: SendArgs, now: u64) -> Result<Sent> {
     let (peer_status, introduced_now, key_confirmed) = {
         let _g = store.lock()?;
         let mut book = store.load_outgoing()?;
-        book.insert(req, &cfg.access, peer_active, now)?;
+        book.insert(req, &cfg.access, now)?;
         let mut reg = Registry::load(&ctx.data_dir)?;
         let mut introduced_now = false;
         if reg.peer(&host).is_none() {
@@ -448,6 +447,48 @@ fn parse_status(s: &str) -> Result<RequestStatus> {
     }
 }
 
+/// Make sure `host` is in the registry before a first message to it: a known peer is used as
+/// pinned, an unknown one is introduced from its discovery document.
+pub(crate) async fn ensure_peer(ctx: &OutCtx, host: &str, for_user: &str, via: &str, now: u64) -> Result<()> {
+    check_peer_target(host, ctx.cfg.allow_http_loopback)?;
+    match Registry::load(&ctx.data_dir)?.peer(host).map(|p| p.status) {
+        Some(PeerStatus::Active | PeerStatus::Introduced) => return Ok(()),
+        Some(PeerStatus::Revoked) => return Err(out_err("peer_revoked", "that server is revoked here").with_peer(host)),
+        Some(_) => return Err(out_err("peer_unknown", "that server waits for an administrator's pairing step").with_peer(host)),
+        None => {}
+    }
+    let wk = fetch_well_known(host, ctx.cfg.allow_http_loopback).await.map_err(|e| {
+        out_err("introduction_failed", "the other server could not be verified").with_peer(host).with_details(json!({ "reason": "introduction_failed", "cause": e.code() }))
+    })?;
+    if !wk.server.eq_ignore_ascii_case(host) {
+        return Err(out_err("introduction_failed", "the other server names itself differently from the address used").with_peer(host));
+    }
+    let public = util::b64url(&identity::decode_public(&wk.public)?.to_bytes());
+    let store = AccessStore::open(&ctx.data_dir)?;
+    let _g = store.lock()?;
+    let mut reg = Registry::load(&ctx.data_dir)?;
+    if reg.peer(host).is_some() {
+        return Ok(());
+    }
+    if reg.peers.iter().filter(|x| x.status == PeerStatus::Introduced).count() >= crate::access::inbound::MAX_INTRODUCED {
+        crate::access::prune_introduced(&store, &ctx.data_dir, &mut reg, now)?;
+        if reg.peers.iter().filter(|x| x.status == PeerStatus::Introduced).count() >= crate::access::inbound::MAX_INTRODUCED {
+            return Err(VaultError::rate_limited(3600, "this server keeps no more introduced servers"));
+        }
+    }
+    let users = ctx.local_users();
+    let mut added = reg.add_introduced(host, &public, None, &users, for_user, via, now).map(|_| ());
+    for _ in 0..3 {
+        if added.is_ok() {
+            break;
+        }
+        let alias = format!("intro-{}", util::b64url(&util::random_bytes::<4>()).to_ascii_lowercase().replace('_', "x"));
+        added = reg.add_introduced(host, &public, Some(&alias), &users, for_user, via, now).map(|_| ());
+    }
+    added?;
+    reg.save(&ctx.data_dir)
+}
+
 /// Record an answer for `id` (pushed by S2 or found by polling). `server` is the server the
 /// answer came from: it must be the request's target. The request is looked up by id alone here;
 /// callers that act for a user check the user first. Idempotent: the same status again is
@@ -497,17 +538,13 @@ fn q(s: &str) -> String {
 
 /// The note U1 finds: what S2 answered. Everything that came from S2 is quoted or flagged
 /// untrusted; nothing here is a secret.
-pub fn render_answer_note(data_dir: &Path, r: &OutRequest, inbox: bool, now: u64) -> String {
+pub fn render_answer_note(data_dir: &Path, r: &OutRequest, _now: u64) -> String {
     let alias = mounts::UserAliases::load(data_dir).ok().and_then(|a| {
         let peer = Registry::load(data_dir).ok()?.peer(&r.to_server).map(|p| p.name.clone())?;
         a.alias_of(&r.user, &peer).map(str::to_string)
     });
     let mut out = String::from("---\n");
-    if inbox {
-        out.push_str(&format!("from: vault\ndate: {}\ntype: fyi\nurgent: false\nkind: access-answer\n", &util::rfc3339(now)[..10]));
-    } else {
-        out.push_str("type: access-answer\nfrom: vault\n");
-    }
+    out.push_str("type: access-answer\nfrom: vault\n");
     out.push_str(&format!("id: {}\n", r.id));
     out.push_str(&format!("to: {}\n", q(&format!("{}@{}", r.to, r.to_server))));
     out.push_str(&format!("status: {}\n", r.status.as_str()));
@@ -541,22 +578,16 @@ pub fn render_answer_note(data_dir: &Path, r: &OutRequest, inbox: bool, now: u64
     out
 }
 
-/// Write the answer note of `r` for its user: `inbox/to-<user>/` when that folder exists, else
-/// `access-answers/<user>/`. File names come from validated ids and user names only.
+/// Write the answer note of `r` for its user: `access-answers/<user>/<id>.md`. File names come from validated ids and user names only.
 pub fn write_answer_note(data_dir: &Path, r: &OutRequest, now: u64) -> Result<()> {
     let notes = data_dir.join("notes");
     if !valid_alias(&r.user) || !valid_request_id(&r.id) {
         return Err(VaultError::bad_request("not a valid request"));
     }
-    let inbox = format!("to-{}", r.user);
-    if notes.join("inbox").join(&inbox).is_dir() && plain_dir_chain(&notes, &["inbox", &inbox]) {
-        let file = notes.join("inbox").join(&inbox).join(format!("access-answer-{}.md", r.id));
-        return write_atomic(&file, render_answer_note(data_dir, r, true, now).as_bytes());
-    }
     if !plain_dir_chain(&notes, &["access-answers", &r.user]) {
         return Err(VaultError::internal("access-answers folder is not a plain folder"));
     }
-    write_atomic(&notes.join("access-answers").join(&r.user).join(format!("{}.md", r.id)), render_answer_note(data_dir, r, false, now).as_bytes())
+    write_atomic(&notes.join("access-answers").join(&r.user).join(format!("{}.md", r.id)), render_answer_note(data_dir, r, now).as_bytes())
 }
 
 /// Rewrite the note of request `id` after a change made elsewhere (the expiry sweeper of B4 calls

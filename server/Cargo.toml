@@ -38,3 +38,13 @@ http-body-util = "0.1"
 [dev-dependencies]
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
+# Line tables only: less to generate and link; panics still show file and line.
+[profile.dev]
+debug = "line-tables-only"
+
+# Hashing crates run in every test that logs in (argon2 is slow at opt-level 0).
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

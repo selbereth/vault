@@ -207,7 +207,7 @@ pub struct PeerCall {
 }
 
 /// The access messages of PROTOCOL section 17.
-pub const ACCESS_KINDS: &[&str] = &["request", "status", "withdraw", "release", "answer", "revoked"];
+pub const ACCESS_KINDS: &[&str] = &["request", "status", "withdraw", "release", "answer", "revoked", "offer", "offer-answer"];
 
 pub struct PeerClient {
     identity: Identity,
@@ -431,7 +431,7 @@ impl PeerClient {
         }
         let authority = self.check_url(base_url)?;
         match (acting_user, kind) {
-            (Some(u), "request" | "status" | "withdraw" | "release") => match u.rsplit_once('@') {
+            (Some(u), "request" | "status" | "withdraw" | "release" | "offer" | "offer-answer") => match u.rsplit_once('@') {
                 Some((n, h)) if !n.is_empty() && h == self.my_host => {}
                 _ => return Err(VaultError::bad_request(format!("acting user must be name@{}", self.my_host)).with_peer(&authority)),
             },
@@ -670,6 +670,7 @@ pub fn remote_error(peer: &str, status: u16, body: &[u8]) -> VaultError {
         "conflict" => Kind::Conflict,
         "bad_request" | "invalid" => Kind::BadRequest,
         "too_large" => Kind::TooLarge,
+        "quota_exceeded" => Kind::QuotaExceeded,
         "bad_signature" => Kind::BadSignature,
         "key_mismatch" => Kind::KeyMismatch,
         "expired" => Kind::Expired,

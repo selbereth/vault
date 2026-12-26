@@ -74,6 +74,24 @@ pub fn resolve(path: &str) -> Option<Mount> {
     Some(Mount { alias: alias.to_string(), peer: String::new(), remote_path: remote.to_string() })
 }
 
+/// Names of the local users (any status), lowercased. A damaged or missing config gives none.
+fn local_user_names(store: &Store) -> Vec<String> {
+    Config::load(&store.data_dir().join("vault.toml"))
+        .map(|c| c.users.iter().map(|u| u.name.to_ascii_lowercase()).collect())
+        .unwrap_or_default()
+}
+
+/// Like `resolve`, but never a peer mount when the alias equals (ignoring ASCII case) a local
+/// user name: `@nick/...` is then the local share namespace (S18), handled by the local branch.
+/// Everything that forwards to a peer must use this instead of `resolve`.
+pub fn resolve_for(store: &Store, path: &str) -> Option<Mount> {
+    let m = resolve(path)?;
+    if local_user_names(store).iter().any(|u| u.eq_ignore_ascii_case(&m.alias)) {
+        return None;
+    }
+    Some(m)
+}
+
 // ---- counters, bridge to async -----------------------------------------------------------------
 
 fn forwards() -> &'static Mutex<HashMap<PathBuf, u64>> {
@@ -249,9 +267,9 @@ impl UserAliases {
     /// another alias of the same user.
     fn free(&self, registry: &Registry, local_users: &[String], user: &str, peer: &str, alias: &str) -> bool {
         valid_alias(alias)
-            && !local_users.iter().any(|u| u == alias)
-            && !registry.peers.iter().any(|p| p.alias == alias && p.alias_scope.as_deref() != Some("user"))
-            && !self.entries.iter().any(|e| e.user == user && e.alias == alias && e.peer != peer)
+            && !local_users.iter().any(|u| u.eq_ignore_ascii_case(alias))
+            && !registry.peers.iter().any(|p| p.alias.eq_ignore_ascii_case(alias) && p.alias_scope.as_deref() != Some("user"))
+            && !self.entries.iter().any(|e| e.user == user && e.alias.eq_ignore_ascii_case(alias) && e.peer != peer)
     }
 
     /// Give `user` an alias for `peer`: keep the one it has, else `preferred`, else `preferred-2`,
@@ -334,6 +352,26 @@ pub fn mount_path(alias: &str, rest: &str) -> String {
     } else {
         format!("@{alias}/{rest}")
     }
+}
+
+/// `token` with the mounts its user connected themselves (an accepted share offer or a granted
+/// access request) added to its scope: a user whose grants are only their own home must still
+/// reach what they accepted. Full principals only; a narrowed token stays as declared. What the
+/// mount really allows is decided by the owner's server.
+pub fn with_own_mounts(data_dir: &Path, token: &Token) -> Token {
+    let mut out = token.clone();
+    let Ok(cfg) = Config::load(&data_dir.join("vault.toml")) else { return out };
+    if !crate::store::is_full_principal(&cfg, token) {
+        return out;
+    }
+    let level = if token.grants.iter().any(|g| g.access == Access::ReadWrite) { Access::ReadWrite } else { Access::Read };
+    let mut aliases: Vec<String> = UserAliases::load(data_dir).map(|a| a.entries.into_iter().filter(|e| e.user == token.user).map(|e| e.alias).collect()).unwrap_or_default();
+    // A server an administrator paired keeps its one alias for everybody.
+    if let (Ok(hosts), Ok(reg)) = (crate::access::offers::accepted_hosts(data_dir, &token.user), Registry::load(data_dir)) {
+        aliases.extend(hosts.iter().filter_map(|h| reg.peer(h)).filter(|p| p.status == PeerStatus::Active).map(|p| p.alias.clone()));
+    }
+    out.grants.extend(aliases.into_iter().map(|a| crate::config::Grant { folder: format!("@{a}"), access: level }));
+    out
 }
 
 /// Check the agent token's scope on a LOCAL mount path. Called before any forwarding.
@@ -466,6 +504,9 @@ pub fn handle(store: &Store, token: &Token, op: &str, a: &Args, _mount: &Mount) 
     };
     let to_full = if op == "move" { Some(paths::normalize(need_str(&a.to, "to (destination)")?)?) } else { None };
     let (alias, rel) = match resolve(&full) {
+        Some(m) if resolve_for(store, &full).is_none() => {
+            return Err(VaultError::not_found(format!("no mount @{}", m.alias)));
+        }
         Some(m) => (m.alias, m.remote_path),
         None => {
             // `move` from a local note to a mount.
@@ -473,6 +514,8 @@ pub fn handle(store: &Store, token: &Token, op: &str, a: &Args, _mount: &Mount) 
                 .with_details(json!({ "reason": "cross_server" })));
         }
     };
+    let scoped = with_own_mounts(store.data_dir(), token);
+    let token = &scoped;
     check_scope(token, &full, need)?;
     let mut to_rel = None;
     if let Some(tf) = &to_full {
@@ -541,12 +584,19 @@ pub fn decorate_root_list(store: &Store, token: &Token, a: &Args, out: &mut Valu
 pub fn mount_listing(store: &Store, token: &Token) -> Result<Vec<Value>> {
     let ctx = ctx(store)?;
     let acting = ctx.acting_user(token);
+    let scoped = with_own_mounts(store.data_dir(), token);
+    let token = &scoped;
     let visible = |alias: &str| {
         let m = format!("@{alias}");
         token.grants.iter().any(|g| paths::related(&g.folder, &m))
     };
     let all = ctx.peers_for(&token.user);
-    let mut peers: Vec<&Peer> = all.iter().filter(|p| visible(&p.alias)).collect();
+    let cfg = Config::load(&ctx.data_dir.join("vault.toml"))?;
+    // A peer alias equal to a local user name is shadowed by the local namespace: not listed.
+    let mut peers: Vec<&Peer> = all
+        .iter()
+        .filter(|p| visible(&p.alias) && !cfg.users.iter().any(|u| u.name.eq_ignore_ascii_case(&p.alias)))
+        .collect();
     peers.sort_by(|x, y| x.alias.cmp(&y.alias));
 
     // Which active peers need a fresh call.
@@ -627,7 +677,39 @@ pub fn mount_listing(store: &Store, token: &Token) -> Result<Vec<Value>> {
         }
         out.push(row);
     }
+    drop(cache);
+    out.extend(local_share_rows(&cfg, store, token));
     Ok(out)
+}
+
+/// The mounts for the viewer's sidebar: `mount_listing`, or only the local shares when this
+/// server has no peer settings.
+pub(crate) fn sidebar_mounts(store: &Store, token: &Token) -> Vec<Value> {
+    mount_listing(store, token).unwrap_or_else(|_| {
+        Config::load(&store.data_dir().join("vault.toml")).map(|cfg| local_share_rows(&cfg, store, token)).unwrap_or_default()
+    })
+}
+
+/// One `@<owner>` row per owner with at least one live share to the caller (S18). Shape follows
+/// the peer rows plus `kind: "local"`; `granted` lists the shared paths below `@<owner>/`.
+fn local_share_rows(cfg: &Config, store: &Store, token: &Token) -> Vec<Value> {
+    let mut shared = store.shares_for_principal(cfg, token, util::now_secs());
+    shared.sort();
+    let mut owners: Vec<(String, Vec<Value>)> = Vec::new();
+    for p in shared {
+        let (head, rest) = p.split_once('/').unwrap_or((p.as_str(), ""));
+        let owner = head.to_ascii_lowercase();
+        let granted = json!({ "path": mount_path(&owner, rest), "access": "read" });
+        match owners.iter_mut().find(|(o, _)| *o == owner) {
+            Some((_, g)) => g.push(granted),
+            None => owners.push((owner, vec![granted])),
+        }
+    }
+    owners.sort_by(|a, b| a.0.cmp(&b.0));
+    owners
+        .into_iter()
+        .map(|(o, g)| json!({ "mount": format!("@{o}/"), "alias": o, "kind": "local", "status": "active", "granted": g }))
+        .collect()
 }
 
 /// The `cause` of a `peer_unreachable` error.

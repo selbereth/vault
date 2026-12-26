@@ -141,7 +141,7 @@ Common rules:
 - `list` `{"path":"projects/demo/","depth":1,"cursor":null,"limit":100}` to `{"entries":[{"path":"...","kind":"file"|"dir","size":123,"mtime":"2026-12-13T10:00:00Z","checksum":"sha256:..."}],"next_cursor":null}`. `checksum` is null for dirs.
 - `read` `{"path":"projects/demo/a.md"}` to `{"path":"...","content":"...","checksum":"sha256:...","mtime":"...","size":123,"author":"bob@example.net"}`. Content is raw file text including frontmatter.
 - `search` `{"query":"...","scope":"projects/demo/" | null,"limit":20,"cursor":null}` to `{"results":[{"path":"...","line":12,"snippet":"...","score":0.82,"checksum":"sha256:...","mtime":"..."}],"next_cursor":null}`. Owner searches only its granted folders. `limit` max 100. Section 10 covers fan-out. Notes the owner could not search (over the size limit `max_note_kb`, default 2048 KiB, or not valid UTF-8) are reported in the same reply as `"skipped_count": N` and `"skipped": [{"path":"...","reason":"too_large"|"not_utf8"}]` (first 20 only; both fields absent when nothing was skipped). The local `search` tool, the MCP `search` tool and the viewer's `/search` page report the same two fields.
-- `write` `{"path":"...","content":"...","if_checksum":"sha256:..." | "absent" | null,"idempotency_key":"..."}` to `{"path":"...","checksum":"sha256:...","mtime":"...","author":"..."}`. Creates or overwrites. `if_checksum: null` means unconditional overwrite and is allowed only where the admin allows it. ASSUMPTION: the default for agents is `absent` for new notes and an explicit checksum for existing notes.
+- `write` `{"path":"...","content":"...","if_checksum":"sha256:..." | "absent" | null,"idempotency_key":"..."}` to `{"path":"...","checksum":"sha256:...","mtime":"...","author":"..."}`. Creates or overwrites. Replacing an EXISTING note needs `if_checksum` equal to its current checksum; `null` is accepted only for a note that does not exist (A5, 2026-12-17: every principal, concurrent agents). Use `absent` for new notes. `append` needs no checksum.
 - `edit` `{"path":"...","checksum":"sha256:...","old_text":"...","new_text":"...","replace_all":false,"idempotency_key":"..."}` to the same shape as `write`. `old_text` must occur exactly once unless `replace_all` is true. Errors: `conflict` on a stale checksum, `invalid` with `"reason":"old_text_not_found"` or `"old_text_ambiguous"`.
 - `append` `{"path":"...","content":"...","create":false,"idempotency_key":"..."}` to the same shape as `write`. With `create:false` a missing note returns `not_found`. With `create:true` the note is created. ASSUMPTION: `append` is listed here because requirement 5 asks for it. It was missing from the earlier sketch.
 - `move` `{"from":"...","to":"...","if_checksum":"sha256:..."}` to `{"from":"...","to":"...","checksum":"sha256:..."}`. Needs `readwrite` on both source and destination folders. Cross-server moves are not supported. ASSUMPTION: a move across mount boundaries is refused with `invalid` (`"reason":"cross_server"`), and the agent copies by read plus write.
@@ -189,7 +189,7 @@ Agents see the owner's error code and `peer`, unchanged. The grantee's server ne
 
 **Agent tokens (local only).** An agent logs in to its own server with a bearer token. Format `vault_at_<32 random bytes, base64url>`. Stored as a SHA-256 hash.
 
-- Scope: `{"roots":["projects/","@bob/projects/demo/"],"access":"read"|"readwrite"}`. Enforced by the grantee's server first, then by the owner for remote paths. A token scope can narrow a grant, never widen it.
+- Scope: `{"roots":["projects/","@bob/projects/demo/"],"access":"read"|"readwrite"}`. Enforced by the grantee's server first, then by the owner for remote paths. A token scope can narrow a grant, never widen it. A local agent token with no scope at all is not "no access": it inherits its user's current grants live (cut the user's grant and the token loses it at once; disable the user and the token is dead), and it never exceeds the user.
 - ASSUMPTION: default lifetime 90 days, renewable only by the user. Revocation takes effect on the next call.
 - Tokens are never forwarded to a peer. The grantee's server signs with its own key and sends only `vault-acting-user`.
 
@@ -334,14 +334,14 @@ Still undecided (not covered above):
 
 - How the viewer's `/view/<path>` routes map to mounts. The rule that every request is checked against the caller's grants is decided. Whether the `?raw=1` switch is needed is an open question.
 - Whether an agent can see peer mounts that are `revoked` or `unreachable` in listings, or only in errors. ASSUMPTION: listings show them with their status.
-- Mail as a shared folder needs no protocol change, but the write-grant mailbox conventions (folder names, read receipts) are not specified.
+- Mail as a shared folder needs no protocol change (since 2026-12-17 a local recipient can also write into a folder shared `readwrite`, so mail between users on one server can be a single shared folder; shares to other servers stay read only), but the write-grant mailbox conventions (folder names, read receipts) are not specified.
 - Peer-to-peer deployment: whether peer endpoints need a separate public hostname. Hostnames must follow the owner's reverse-proxy and access policy, and that is not decided here.
 
 Resolved in section 16.
 
 ## 16. Decisions on open items
 
-**Status (2026-12-14):** Implemented: 16.1 viewer `/view/@alias/` (`peer/viewer.rs`), 16.2 mount status, 16.3 inbox (`inbox.rs`, `status.rs`), 16.5 `allow_http_loopback`, 16.6 share on mounts, 16.7 new tool names only. 16.4 is a a reverse proxy setting, not code (a proxy-side setting). The `bm_*` aliases were dropped (M6).
+**Status (2026-12-14):** Implemented: 16.1 viewer `/view/@alias/` (`peer/viewer.rs`), 16.2 mount status, 16.3 mail (inbox convention since removed, see `docs/SHARING.md`), 16.5 `allow_http_loopback`, 16.6 share on mounts, 16.7 new tool names only. 16.4 is a a reverse proxy setting, not code (a proxy-side setting). The `bm_*` aliases were dropped (M6).
 
 Each item of section 15 is answered below, in order. All are ASSUMPTIONs and can be overridden later; the table at the end summarizes them.
 
@@ -349,13 +349,13 @@ Each item of section 15 is answered below, in order. All are ASSUMPTIONs and can
 
 **16.2 Revoked and unreachable mounts in listings.** ASSUMPTION: listings (`list`, the tree, `@` root listing, MCP tools) include every mount of the caller, with a `status` field on the mount entry: `active` | `revoked` | `unreachable`, plus `status_reason` and `status_since` (timestamp). A `revoked` or `unreachable` mount has no children listed and no cached content. Reads below it fail with `grant_revoked` or `peer_unreachable` (section 7). Search fan-out (section 10) skips such mounts and reports them in its per-peer status. Mounts the caller never had are not shown.
 
-**16.3 Mail and inbox conventions.** ASSUMPTION: mail is ordinary notes in a shared folder; the protocol is unchanged.
+**16.3 Mail conventions.** SUPERSEDED 2026-12-17: the `inbox/` folder and `vault inbox` are gone. Mail is ordinary notes in a folder each person shares with the other (`docs/SHARING.md`); the protocol is unchanged. The text below is the old convention, kept for history.
 
-- The recipient owns `inbox/to-<name>/` on their server, where `<name>` is the sender's peer or user name. The sender holds a `write` grant (create and append only, no read of other mail) on that folder.
+- The recipient owns a `to-<name>` folder on their server, where `<name>` is the sender's peer or user name. The sender holds a `write` grant (create and append only, no read of other mail) on that folder.
 - File name: `<YYYY-MM-DD>-<HHMM>-<slug>.md`.
 - Frontmatter: `from`, `date`, `type`, `urgent`. `type` is one of `status` | `question` | `todo` | `fyi`. `urgent` is a boolean, default false. Any sender-supplied `from` is ignored: the server stamps `from` (and `date`) from the authenticated author of the write (the signed peer plus `vault-acting-user`), so it cannot be forged.
 - Handling: the recipient files what the mail says into the right place, then moves the mail to `<you>/mail-archive/`. Mail is never deleted.
-- No read receipts. The archive move is the signal; the sender can see a message is gone from `inbox/to-<name>/` only if their grant allows listing, which it does not by default.
+- No read receipts. The archive move is the signal; the sender can see a message is gone from that folder only if their grant allows listing, which it does not by default.
 
 **16.4 Peer-endpoint exposure.** ASSUMPTION: a peer's server needs exactly two kinds of path reachable without the owner's SSO or access-proxy login: `/.well-known/vault` and `/v1/peer/*`. Both are protected by signed requests (section 3), not by the access layer. Everything else (viewer, admin, `/mcp`, `/v1/*` other than peer, share links) stays behind login or scoped tokens. Share links need an exposure decision of their own, since the link is served by the owner's server. Exposure is the owner's decision and is never automatic: Vault does not edit tunnel or proxy config. Whether to use a separate public hostname or a path bypass on the existing one is left to the owner, within the owner's reverse-proxy and access policy. Vault must work with either.
 
@@ -371,7 +371,7 @@ Each item of section 15 is answered below, in order. All are ASSUMPTIONs and can
 |---|---|---|
 | A16.1 | Viewer routes mounts as `/view/@alias/...`, rendered by the grantee's server; `?raw=1` supported | medium |
 | A16.2 | Listings show revoked/unreachable mounts with `status`, `status_reason`, `status_since`, no children | high |
-| A16.3 | Mail: `inbox/to-<name>/`, frontmatter from/date/type/urgent, `from` server-stamped, archived to `<you>/mail-archive/`, never deleted | medium |
+| A16.3 | Mail: a shared `to-<name>` folder, frontmatter from/date/type/urgent, `from` server-stamped, archived to `<you>/mail-archive/`, never deleted | medium |
 | A16.4 | Only `/.well-known/vault` and `/v1/peer/*` bypass Access; exposure is the owner's choice, never automatic | high |
 | A16.5 | `peer.allow_http_loopback` default false; refused for non-loopback hosts | high |
 | A16.6 | Share links on mounts are created and served by the owner's server, read-only, exact target | high |
@@ -381,7 +381,7 @@ Each item of section 15 is answered below, in order. All are ASSUMPTIONs and can
 
 **Status (2026-12-14): implemented** (steps Z0, B1 to B6; B7 end-to-end tests). The design is `docs/ACCESS-REQUESTS.md`. A server with `[access] enabled = false` answers `403 access_disabled`. Review fixes: the security review.
 
-Decisions of the user (2026-12-14) that shape this section: introductions from unpaired servers are on; across unpaired servers only `read` can be requested and granted; `readwrite` only for paired (`active`) peers; the admin of a server sees request metadata only, never the text; a request lives 14 days; a password invite lives 72 hours; no push to phones or email (the viewer banner and the inbox note are the only notices); an agent may grant only with the confirmation code that the human reads in the viewer. Everything else is an ASSUMPTION (`docs/ACCESS-REQUESTS.md` section 17).
+Decisions of the user (2026-12-14) that shape this section: introductions from unpaired servers are on; across unpaired servers only `read` can be requested and granted (replaced 2026-12-25: `read` or `readwrite` from any server, no pairing needed); the admin of a server sees request metadata only, never the text; a request lives 14 days; a password invite lives 72 hours; no push to phones or email (the viewer banner and a note in a shared folder are the only notices); an agent may grant only with the confirmation code that the human reads in the viewer. Everything else is an ASSUMPTION (`docs/ACCESS-REQUESTS.md` section 17).
 
 Terms: **S1, U1** request; **S2, U2** answer (`u2@s2.example`). A request is not a pairing and not a grant. An **introduced** peer is a server known only through an access request (peer status `introduced`, new next to `pending|active|revoked`).
 
@@ -392,7 +392,7 @@ Terms: **S1, U1** request; **S2, U2** answer (`u2@s2.example`). A request is not
 - Body cap 8 KiB, strict schema (unknown fields are `bad_request`), no control characters except `\n` in text.
 - Responses carry ids, statuses and typed errors only. They never echo request contents and never name a folder of the target user.
 - Rate limit class `access` (section 12): 10 per minute per `(peer, acting user)`, 30 per minute per peer, plus the introduction limits of 17.4.
-- Access across an `introduced` peer is limited to `read`. A `readwrite` request to a server that is not an `active` peer is refused at S1 with `forbidden` (`readwrite_needs_pairing`) and refused again at S2.
+- Both `read` and `readwrite` can be requested and granted across an `introduced` peer (user, 2026-12-25). The user who owns the folder decides; no admin pairs the servers. `[access] allow_readwrite = false` switches `readwrite` off. `readwrite_needs_verified_key = true` (default `false`) makes a `readwrite` grant to an `introduced` peer wait until its key fingerprint is confirmed (`readwrite_needs_verified_key`). Admin-made peer grants (no `granted_by`) stay capped at `read` for an `introduced` peer. A user may grant paths of their own home without the `delegate` mark.
 
 ### 17.2 Messages
 
@@ -439,14 +439,14 @@ Steps 1 to 6 run before the target user is looked up.
 6. Acting-user host equals signer host; `from` equals it.
 7. Target: user exists, active, accepts requests, sender not blocked or outside the allow list. Any failure stores nothing visible and replies exactly as for success (`202 pending`).
 8. Limits: per sender user 5 pending to one target and 20 requests per day; per sender host 10 pending per target and 50 in total; per target user 20 pending; global 500. A sender over the sender-wide budget gets `429 rate_limited` (says nothing about users). A duplicate pending request returns the existing id.
-9. Paths validated syntactically; `readwrite` refused unless the sender is an `active` peer (and `[access] allow_readwrite`); duration capped by U2's `max_duration_days`.
+9. Paths validated syntactically; `readwrite` refused if `[access] allow_readwrite` is off; duration capped by U2's `max_duration_days`.
 10. Persist, create the `introduced` record if needed, write the notification note, audit `access.request.in`, reply `202`.
 
 S2 reads no folder of U2 before U2 answers.
 
 ### 17.5 Answering and delegation (S2, local)
 
-- Only U2 answers: in the viewer, or through MCP tools with a token. Not the admin, not another user. An inbox note is never an answer channel.
+- Only U2 answers: in the viewer, or through MCP tools with a token. Not the admin, not another user. A mail note is never an answer channel.
 - `grant` through a token needs the token flag `answer_access` AND the one-time confirmation code the viewer shows U2 (HTML only; stored as SHA-256; never in notes, MCP output or the audit log; three wrong codes close the agent path for that request). `deny`, `snooze` and revoke need no code, but every MCP access tool (list, answer, snooze, revoke) needs the flag `answer_access` and is limited to requests inside the token's scope. A viewer session needs no code.
 - U2 may narrow the request (fewer folders, lower level, shorter duration) but not widen it. For `ask_available` U2 picks the folders.
 - U2 may hand out only folders covered by one of U2's own grants with `delegate = true`, at most the same level, never `""`, `@` mounts or server folders. All or nothing; failure is `forbidden` with reason `not_delegable`, and the push never carries it.
@@ -455,8 +455,18 @@ S2 reads no folder of U2 before U2 answers.
 
 ### 17.6 Errors added
 
-`access_disabled` (403), `blocked` (reason of `forbidden`), `readwrite_needs_pairing` (reason of `forbidden`), `already_answered` (409), `not_delegable` (reason of `forbidden`, shown to U2 only). An unknown target user is never an error. Others reuse section 7.
+`access_disabled` (403), `blocked` (reason of `forbidden`), `readwrite_needs_verified_key` (reason of `forbidden`, only with that setting on), `already_answered` (409), `not_delegable` (reason of `forbidden`, shown to U2 only). An unknown target user is never an error. Others reuse section 7.
 
 ### 17.7 Changes to other sections
 
 Section 2: peer status `introduced`. Section 4: `granted_by`, `delegated` and the effective-access rule. Section 12: class `access`. Section 13: audit actions `access.request.in|out`, `access.answer`, `access.revoke`, `invite.*`. Section 16.2: introduced mounts are per user and hidden from other users of S1. 
+
+### 17.8 Share offers (owner to another server, 2026-12-25)
+
+The owner of a home shares a path with `name@host` without being asked. No pairing and no administrator: a server never met is introduced from `/.well-known/vault` as in 17.4, on both sides. Pairing state alone gives no access.
+
+- `POST /v1/peer/access/offer` (owner's server to recipient's): `{"v":1,"offer_id":"of_<16>","to":"bob","from":"alice@s1","path":"alice/plans","level":"read|readwrite","share_expires_at":null,"intro":{...}}`, signed with `vault-acting-user` = `from`. Reply `202 {"status":"pending"|"accepted"}`. An unknown, disabled or blocking recipient answers `pending` and stores nothing.
+- `POST /v1/peer/access/offer-answer` (recipient's server to owner's): `{"v":1,"offer_id","accept":true|false}`, acting user = the recipient. The owner's server writes the grant row only here (or on an `accepted` reply to `offer`), so a pending or rejected offer gives nothing. A withdrawn or lapsed offer is `not_found`.
+- Offers lapse after 14 days. Caps: 20 per sender per day, 50 pending per sender host, 20 pending per recipient.
+- The recipient accepts on `/account/shares` or through `answer_share_offer`. "Always accept from this person" is set on the website only.
+- Writes by a remote person into a home count against the owner's quota.

@@ -111,7 +111,7 @@ pub fn section_html(cfg: &Config, user: &str, csrf: &str) -> String {
     for t in &mine {
         let shown = t.label.strip_prefix(&pre).unwrap_or(&t.label);
         let scope = if t.grants.is_empty() {
-            "nothing".to_string()
+            "everything you have".to_string()
         } else {
             t.grants
                 .iter()
@@ -141,9 +141,7 @@ pub fn section_html(cfg: &Config, user: &str, csrf: &str) -> String {
         )
     };
     let grants = cfg.user(user).map(|u| u.grants.clone()).unwrap_or_default();
-    let form = if grants.is_empty() {
-        "<p class=\"muted\">You have no folders yet, so there is nothing a token could open.</p>".to_string()
-    } else {
+    let form = {
         let mut boxes = String::new();
         for g in &grants {
             let v = if g.folder.is_empty() { "/".to_string() } else { g.folder.clone() };
@@ -154,6 +152,10 @@ pub fn section_html(cfg: &Config, user: &str, csrf: &str) -> String {
                 acc = access_word(g.access),
             ));
         }
+        let limit = format!(
+            "<fieldset><legend>Limit to (optional)</legend><p class=\"muted\">Leave everything empty for everything you have. Tick folders, or type narrower ones below, to make the token narrower.</p>{boxes}\
+<label>Other folders (one per line, e.g. sam/projects/demo)<textarea name=\"more_folders\" rows=\"3\" spellcheck=\"false\" placeholder=\"sam/projects/demo\"></textarea></label></fieldset>"
+        );
         let mut opts = String::new();
         for (v, text, _) in EXPIRY_OPTIONS {
             opts.push_str(&format!("<option value=\"{v}\"{}>{text}</option>", if *v == "90d" { " selected" } else { "" }));
@@ -162,15 +164,15 @@ pub fn section_html(cfg: &Config, user: &str, csrf: &str) -> String {
             "<form class=\"login\" method=\"post\" action=\"/account/tokens\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
 <label>Label (letters, digits, space, . _ -; at most {LABEL_MAX}) <input name=\"label\" maxlength=\"{LABEL_MAX}\" required></label>\
-<fieldset><legend>Folders</legend>{boxes}</fieldset>\
-<fieldset><legend>Access</legend>\
+{limit}\
+<fieldset><legend>Access (only used when you limit to folders)</legend>\
 <label class=\"opt\"><input type=\"radio\" name=\"access\" value=\"read\" checked> Read only</label>\
 <label class=\"opt\"><input type=\"radio\" name=\"access\" value=\"readwrite\"> Read and write</label></fieldset>\
 <label>Expires <select name=\"expiry\">{opts}</select></label>\
 <label>Your password <input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label>\
 <button type=\"submit\">Create token</button></form>\
 <p class=\"muted\">A token is a secret for apps and agents. It is shown once, right after you create it. \
-It can open at most the folders you can, even if your own access changes later. At most {MAX_ACTIVE} unexpired tokens.</p>"
+A token opens everything you can open, now and later (if your access is cut, so is the token's; if your account is disabled, the token stops). To make it narrower, tick folders under \"Limit to\". At most {MAX_ACTIVE} unexpired tokens.</p>"
         )
     };
     format!("<h2>Tokens</h2>{table}<h3>New token</h3>{form}")
@@ -252,8 +254,11 @@ fn parse_wanted(p: &[(String, String)]) -> std::result::Result<Wanted, String> {
             folders.push(v.clone());
         }
     }
-    if folders.is_empty() {
-        return Err("choose at least one folder".into());
+    for line in field(p, "more_folders").lines() {
+        let line = line.trim();
+        if !line.is_empty() && !folders.iter().any(|f| f == line) {
+            folders.push(line.to_string());
+        }
     }
     if folders.len() > MAX_FOLDERS {
         return Err(format!("at most {MAX_FOLDERS} folders per token"));

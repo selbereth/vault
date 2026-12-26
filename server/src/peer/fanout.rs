@@ -364,7 +364,7 @@ pub fn search(store: &Store, token: &Token, a: &Args) -> Result<Option<Value>> {
     let scoped_mount = if scope.is_empty() {
         None
     } else {
-        match mounts::resolve(&scope) {
+        match mounts::resolve_for(store, &scope) {
             Some(m) => Some(m),
             None => return Ok(None), // a local folder: local search only
         }
@@ -376,6 +376,8 @@ pub fn search(store: &Store, token: &Token, a: &Args) -> Result<Option<Value>> {
     let registry = crate::peer::registry::Registry::load(store.data_dir())?;
     let aliases = mounts::UserAliases::load(store.data_dir())?;
     let all = mounts::visible_peers(&registry, &aliases, &token.user);
+    let scoped = mounts::with_own_mounts(store.data_dir(), token);
+    let token = &scoped;
     let visible = |p: &Peer| {
         let m = format!("@{}", p.alias);
         match &scoped_mount {

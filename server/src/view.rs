@@ -41,7 +41,7 @@ pub fn respond_bytes(status: StatusCode, ctype: &str, body: Vec<u8>, extra: &[(&
         .status(status)
         .header(header::CONTENT_TYPE, ctype)
         .header("x-content-type-options", "nosniff")
-        .header("referrer-policy", "no-referrer")
+        .header("referrer-policy", "same-origin")
         .header(header::CACHE_CONTROL, "no-store")
         .header("content-security-policy", CSP);
     for (k, v) in extra {
@@ -131,7 +131,7 @@ pub(crate) fn account_response(state: &AppState, headers: &HeaderMap, user: &str
 <label>New password (at least {min} characters) <input name=\"new_password\" type=\"password\" autocomplete=\"new-password\" minlength=\"{min}\" required></label>\
 <label>New password again <input name=\"confirm_password\" type=\"password\" autocomplete=\"new-password\" minlength=\"{min}\" required></label>\
 <button type=\"submit\">Change password</button></form>\
-<p class=\"muted\">Your other logins end when you change it. Agent tokens are not affected.</p>{tokens}<p><a href=\"/account/access\">Ask another server for access</a> · <a href=\"/access\">Requests to you</a></p>",
+<p class=\"muted\">Your other logins end when you change it. Agent tokens are not affected.</p>{tokens}<p><a href=\"/account/shares\">Share files and folders</a> · <a href=\"/account/access\">Ask another server for access</a> · <a href=\"/access\">Requests to you</a></p>",
         user = esc(user),
         tokens = crate::webtokens::section_html(&state.config(), user, &csrf),
         csrf = esc(&csrf),
@@ -332,10 +332,74 @@ fn render_path(state: &AppState, headers: &HeaderMap, ip: &str, raw_path: &str, 
         Err(Denied::Login) => return login_redirect(rel_req),
         Err(Denied::NotFound) => return not_found(),
     };
-    // F13: `/view/@alias/...` is rendered by the peer layer (fetched with the acting user).
+    // S17: `/view/@<local user>/...` is that user's shared paths, read only. A local user always
+    // wins over a peer alias; anything else starting with `@` goes to the peer layer (F13).
     if rel_req.starts_with('@') {
-        return crate::peer::viewer::render_mount(state, headers, &access, rel_req, q);
+        let Some((owner, rest)) = local_mount(state, &access, rel_req) else {
+            return crate::peer::viewer::render_mount(state, headers, &access, rel_req, q);
+        };
+        let Access::Session { token, user } = &access else { return not_found() };
+        let Ok(shared) = state.store.with_shares(&state.config(), token, now_secs()) else { return not_found() };
+        let access = Access::Session { token: shared, user: user.clone() };
+        let store_rel = if rest.is_empty() { format!("{owner}/") } else { format!("{owner}/{rest}") };
+        let resp = render_store_path(state, headers, ip, &store_rel, &access, q);
+        return mount_links(resp, &owner);
     }
+    render_store_path(state, headers, ip, rel_req, &access, q)
+}
+
+/// `Some((canonical owner, rest))` when `rel_req` is `@x/rest` for a session viewer and `x` is a
+/// local user (ASCII case ignored). Share links never use mounts.
+fn local_mount(state: &AppState, access: &Access, rel_req: &str) -> Option<(String, String)> {
+    if !matches!(access, Access::Session { .. }) {
+        return None;
+    }
+    let (first, rest) = rel_req.split_once('/').unwrap_or((rel_req, ""));
+    let name = first.strip_prefix('@')?;
+    let cfg = state.config();
+    let owner = cfg.users.iter().find(|u| u.name.eq_ignore_ascii_case(name))?.name.clone();
+    Some((owner, rest.to_string()))
+}
+
+/// Point the page's links back into the mount: `/view/<owner>/..` becomes `/view/@<owner>/..`.
+fn mount_links(resp: Response, owner: &str) -> Response {
+    let (parts, body) = resp.into_parts();
+    let is_html = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("text/html"));
+    if !is_html {
+        return Response::from_parts(parts, body);
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else { return not_found() };
+    let Ok(bytes) = handle.block_on(axum::body::to_bytes(body, 64 * 1024 * 1024)) else { return not_found() };
+    let mut html = String::from_utf8_lossy(&bytes).into_owned();
+    let enc = render::encode_path(owner);
+    for tail in ["/", "\"", "?"] {
+        html = html.replace(&format!("\"/view/{enc}{tail}"), &format!("\"/view/@{enc}{tail}"));
+    }
+    let mut parts = parts;
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, Body::from(html))
+}
+
+/// Bytes of a shared single file. Images (not SVG), PDF and plain text show inline; anything
+/// else is a download. Always `nosniff`, read only.
+fn file_response(rel: &str, bytes: Vec<u8>) -> Response {
+    let name = rel.rsplit('/').next().unwrap_or("file");
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let (ctype, inline) = match ext.as_str() {
+        "png" => ("image/png", true),
+        "jpg" | "jpeg" => ("image/jpeg", true),
+        "gif" => ("image/gif", true),
+        "webp" => ("image/webp", true),
+        "pdf" => ("application/pdf", true),
+        "txt" | "log" | "csv" => ("text/plain; charset=utf-8", true),
+        _ => ("application/octet-stream", false),
+    };
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "._- ".contains(c) { c } else { '_' }).collect();
+    let disp = format!("{}; filename=\"{safe}\"", if inline { "inline" } else { "attachment" });
+    respond_bytes(StatusCode::OK, ctype, bytes, &[("content-disposition", disp)])
+}
+
+fn render_store_path(state: &AppState, headers: &HeaderMap, ip: &str, rel_req: &str, access: &Access, q: &ViewQuery) -> Response {
     let Ok(norm) = paths::normalize(rel_req) else { return not_found() };
     let is_dir = rel_req.is_empty() || rel_req.ends_with('/');
     if let Access::Share { rec, .. } = &access {
@@ -363,9 +427,20 @@ fn render_path(state: &AppState, headers: &HeaderMap, ip: &str, raw_path: &str, 
             return not_found();
         }
         return match store.list(token, &norm) {
-            Ok(list) => folder_page(state, headers, &access, &list),
+            Ok(list) => folder_page(state, headers, access, &list),
             Err(_) => not_found(),
         };
+    }
+
+    // S45: a share link to a single non-.md file serves its bytes (and only that file: the
+    // `covers` check above already refuses every sibling).
+    if let Access::Share { rec, .. } = access {
+        if rec.kind == "file" && rec.target == norm {
+            return match store.read_file_bytes(token, &norm) {
+                Ok(bytes) => file_response(&norm, bytes),
+                Err(_) => not_found(),
+            };
+        }
     }
 
     if raw {
@@ -375,10 +450,10 @@ fn render_path(state: &AppState, headers: &HeaderMap, ip: &str, raw_path: &str, 
         };
     }
     match store.read(token, &norm) {
-        Ok(r) => note_page(state, headers, &access, &r),
+        Ok(r) => note_page(state, headers, access, &r),
         Err(e) if matches!(e.kind, crate::error::Kind::NotFound | crate::error::Kind::Forbidden) => {
             match store.list(token, &norm) {
-                Ok(list) => folder_page(state, headers, &access, &list),
+                Ok(list) => folder_page(state, headers, access, &list),
                 Err(_) => not_found(),
             }
         }
@@ -439,7 +514,7 @@ fn page_response_with_head(headers: &HeaderMap, access: &Access, title: &str, he
 }
 
 /// Like `page_response_with_head`, with a sidebar (already-built HTML, empty for none).
-fn page_response_side(headers: &HeaderMap, access: &Access, title: &str, head_extra: &str, body: &str, side: &str) -> Response {
+pub(crate) fn page_response_side(headers: &HeaderMap, access: &Access, title: &str, head_extra: &str, body: &str, side: &str) -> Response {
     let (csrf, set_cookie) = csrf_for(headers, util::is_https(headers));
     let html = shell_side(title, head_extra, &nav_for(access, &csrf), body, side);
     let mut extra = Vec::new();
@@ -485,12 +560,27 @@ fn folder_page(state: &AppState, headers: &HeaderMap, access: &Access, list: &Li
     }
     let title = if list.folder.is_empty() { "Notes".to_string() } else { list.folder.clone() };
     let body = format!(
-        "{crumbs}<h1>{title}</h1><ul class=\"listing\">{rows}</ul>",
+        "{crumbs}<h1>{title}</h1>{share}<ul class=\"listing\">{rows}</ul>",
         crumbs = breadcrumbs(&list.folder, &suffix),
+        share = match share_link(state, access, &list.folder).strip_prefix(" · ") {
+            Some(l) if !list.folder.is_empty() => format!("<p>{l}</p>"),
+            _ => String::new(),
+        },
         title = esc(&title),
     );
     let side = sidebar(state, access, &list.folder);
     page_response_side(headers, access, &title, "", &body, &side)
+}
+
+/// " · Share" link to the share dialog, only for a signed-in user looking at a path in their own home.
+fn share_link(state: &AppState, access: &Access, path: &str) -> String {
+    let Access::Session { user, .. } = access else { return String::new() };
+    let cfg = state.config();
+    if crate::config::home_owner(&cfg, path).is_some_and(|o| o.eq_ignore_ascii_case(user)) {
+        format!(" · <a class=\"raw\" href=\"/account/shares?path={}\">Share</a>", render::encode_path(path))
+    } else {
+        String::new()
+    }
 }
 
 fn note_page(state: &AppState, headers: &HeaderMap, access: &Access, r: &ReadResult) -> Response {
@@ -556,7 +646,7 @@ fn note_page(state: &AppState, headers: &HeaderMap, access: &Access, r: &ReadRes
     );
     let body = format!(
         "{crumbs}<article class=\"note\"><div class=\"note-head\"><h1>{title}</h1>\
-<a class=\"raw\" href=\"{raw}\">raw</a></div>{fm}<div class=\"md\">{body_html}</div></article>\
+<span><a class=\"raw\" href=\"{raw}\">raw</a>{share}</span></div>{fm}<div class=\"md\">{body_html}</div></article>\
 <p class=\"agent-hint muted\">Agents: raw markdown at {agent}</p>{backlinks}",
         agent = esc(&agent_url),
         crumbs = breadcrumbs(
@@ -565,6 +655,7 @@ fn note_page(state: &AppState, headers: &HeaderMap, access: &Access, r: &ReadRes
         ),
         title = esc(&title),
         raw = esc(&raw_href),
+        share = share_link(state, access, &r.path),
     );
     let side = sidebar(state, access, &r.path);
     page_response_side(headers, access, &title, &head_extra, &body, &side)
@@ -583,9 +674,6 @@ pub(crate) fn sidebar(state: &AppState, access: &Access, current: &str) -> Strin
 fn sidebar_capped(state: &AppState, access: &Access, current: &str, cap: usize) -> String {
     use std::collections::{HashMap, VecDeque};
     let Access::Session { token, .. } = access else { return String::new() };
-    if token.grants.is_empty() {
-        return String::new();
-    }
     let mut children: HashMap<String, Vec<(String, String, bool)>> = HashMap::new();
     let mut more: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut queue: VecDeque<String> = VecDeque::from([String::new()]);
@@ -597,9 +685,6 @@ fn sidebar_capped(state: &AppState, access: &Access, current: &str, cap: usize) 
             continue;
         }
         let Ok(list) = state.store.list(token, &folder) else {
-            if folder.is_empty() {
-                return String::new();
-            }
             continue;
         };
         let mut kids = Vec::new();
@@ -616,9 +701,6 @@ fn sidebar_capped(state: &AppState, access: &Access, current: &str, cap: usize) 
             kids.push((e.name, e.path, dir));
         }
         children.insert(folder, kids);
-    }
-    if children.get("").map_or(true, |k| k.is_empty()) {
-        return String::new();
     }
     fn render_level(folder: &str, children: &HashMap<String, Vec<(String, String, bool)>>, more: &std::collections::HashSet<String>, current: &str, out: &mut String) {
         out.push_str("<ul>");
@@ -653,8 +735,89 @@ fn sidebar_capped(state: &AppState, access: &Access, current: &str, cap: usize) 
     }
     let mut out = String::from("<nav class=\"side\" aria-label=\"Folders\"><details class=\"sidewrap\" open><summary>Folders</summary>");
     render_level("", &children, &more, current, &mut out);
+    let mounted = mount_tree(state, token, current, children.get("").map(Vec::as_slice).unwrap_or(&[]));
+    if mounted.is_empty() && children.get("").map_or(true, |k| k.is_empty()) {
+        return String::new();
+    }
+    out.push_str(&mounted);
     out.push_str("</details></nav>");
     out
+}
+
+/// The `@alias/` entries of the sidebar: folders shared with this user by paired servers and by
+/// local users. Only the granted folders are listed until the current page is inside one; then the
+/// folders on the way to it are filled in by asking the owner.
+fn mount_tree(state: &AppState, token: &Token, current: &str, local_top: &[(String, String, bool)]) -> String {
+    let current = current.trim_end_matches('/');
+    let mut out = String::new();
+    for row in crate::peer::mounts::sidebar_mounts(&state.store, token) {
+        let Some(alias) = row["alias"].as_str() else { continue };
+        // A local owner already in the tree (the pages of a local share) is not listed twice.
+        if local_top.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(alias)) {
+            continue;
+        }
+        let remote = row["kind"].as_str() != Some("local");
+        let root = format!("@{alias}");
+        let mut granted: Vec<String> = row["granted"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|g| g["path"].as_str()?.strip_prefix(&root).map(|r| r.trim_matches('/').to_string()))
+            .filter(|r| !r.is_empty())
+            .collect();
+        granted.sort();
+        granted.dedup();
+        // A folder inside another granted folder shows when that one is opened.
+        let all = granted.clone();
+        granted.retain(|g| !all.iter().any(|o| o != g && g.starts_with(&format!("{o}/"))));
+        let status = row["status"].as_str().filter(|s| *s != "active").map(|s| format!(" <span class=\"muted\">({})</span>", esc(s))).unwrap_or_default();
+        let open = current == root || current.starts_with(&format!("{root}/"));
+        out.push_str(&format!(
+            "<li><details{}><summary><a href=\"/view/@{}/\"{}>@{}/</a>{status}</summary><ul>",
+            if open { " open" } else { "" },
+            esc(&render::encode_path(alias)),
+            if current == root { " class=\"cur\" aria-current=\"page\"" } else { "" },
+            esc(alias),
+        ));
+        for rel in granted {
+            let is_dir = !rel.ends_with(".md");
+            mount_node(state, token, alias, &rel, &rel, is_dir, remote, current, &mut out);
+        }
+        out.push_str("</ul></details></li>");
+    }
+    if out.is_empty() {
+        out
+    } else {
+        format!("<ul class=\"mounts\">{out}</ul>")
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mount_node(state: &AppState, token: &Token, alias: &str, rel: &str, label: &str, is_dir: bool, remote: bool, current: &str, out: &mut String) {
+    let full = format!("@{alias}/{rel}");
+    let href = format!("/view/@{}/{}", render::encode_path(alias), render::encode_path(rel));
+    let cur = if current == full { " class=\"cur\" aria-current=\"page\"" } else { "" };
+    if !is_dir {
+        out.push_str(&format!("<li><a href=\"{}\"{cur}>{}</a></li>", esc(&href), esc(label)));
+        return;
+    }
+    let on_path = current == full || current.starts_with(&format!("{full}/"));
+    out.push_str(&format!(
+        "<li><details{}><summary><a href=\"{}/\"{cur}>{}/</a></summary>",
+        if on_path { " open" } else { "" },
+        esc(&href),
+        esc(label)
+    ));
+    if on_path && remote {
+        out.push_str("<ul>");
+        for (path, dir) in crate::peer::viewer::tree_children(state, token, alias, rel) {
+            let name = path.rsplit('/').next().unwrap_or("").to_string();
+            mount_node(state, token, alias, &path, &name, dir, remote, current, out);
+        }
+        out.push_str("</ul>");
+    }
+    out.push_str("</details></li>");
 }
 
 /// `GET /search?q=`: session users only. Share links have no search.
@@ -837,6 +1000,9 @@ form.form{display:flex;flex-direction:column;gap:.9rem;max-width:none}
 .form textarea{resize:vertical}
 .form textarea.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.88rem}
 .form input:focus,.form select:focus,.form textarea:focus,.toolbar input:focus{border-color:var(--focus);outline:2px solid var(--focus);outline-offset:0}
+input[type=checkbox],input[type=radio]{width:auto;min-height:0;padding:0;display:inline-block;flex:0 0 auto;margin:.2rem 0 0}
+label.opt,.login label.opt,.form label.opt{display:flex;flex-direction:row;align-items:flex-start;gap:.55rem;font-weight:400}
+.login label.opt input,.form label.opt input{width:1rem;height:1rem;min-height:0;padding:0}
 .form label.opt{flex-direction:row;align-items:flex-start;gap:.55rem;font-weight:400}
 .form label.opt input{margin-top:.25rem;flex:0 0 auto;width:1rem;height:1rem;min-height:0}
 .form fieldset{border:1px solid var(--line);border-radius:8px;padding:.5rem .9rem .7rem}
@@ -871,6 +1037,12 @@ form.form{display:flex;flex-direction:column;gap:.9rem;max-width:none}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn css_keeps_checkbox_and_radio_inline_with_label() {
+        assert!(CSS.contains("input[type=checkbox],input[type=radio]{width:auto;"));
+        assert!(CSS.contains("label.opt,.login label.opt,.form label.opt{display:flex;flex-direction:row;"));
+    }
 
     #[test]
     fn esc_covers_html_metacharacters() {

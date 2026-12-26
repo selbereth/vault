@@ -44,6 +44,10 @@ pub struct Args {
     pub never: Option<bool>,
     /// Share links: id of the link to revoke.
     pub id: Option<String>,
+    /// `share_with`: who gets the share (a local user, `name@host` or `public`).
+    pub with: Option<String>,
+    /// `share_with`: `read` (default) or `readwrite`.
+    pub access: Option<String>,
     /// `share` only: create (default), revoke or list.
     pub action: Option<String>,
     /// `search` with peers (PROTOCOL 10): page size (default 20, max 100).
@@ -87,6 +91,14 @@ fn need_path(a: &Args) -> Result<&str> {
 
 /// Run one operation for an authenticated token. Operation names match tool names.
 pub fn dispatch(store: &Store, token: &Token, op: &str, a: &Args) -> Result<Value> {
+    // Local `@owner/...` (S16, D5): a local user name wins over a peer alias, so this runs before
+    // the share ops and every peer hook below. Nothing here is ever forwarded.
+    if let Some(r) = local_owner_op(store, token, op, a) {
+        return r;
+    }
+    if matches!(op, "share_with" | "list_shares" | "revoke_share" | "shared_with_me") {
+        return user_share_op(store, token, op, a);
+    }
     if matches!(op, "share" | "share_create" | "share_revoke" | "share_list") {
         return share_op(store, token, op, a);
     }
@@ -99,9 +111,9 @@ pub fn dispatch(store: &Store, token: &Token, op: &str, a: &Args) -> Result<Valu
     }
     // Federation hook: a path or folder under a peer mount is served by the peer layer. A
     // `move` whose destination is a mount counts too (it is refused as cross-server there).
-    let mounted = a.path.as_deref().or(a.folder.as_deref()).and_then(peer::mounts::resolve).or_else(|| {
+    let mounted = a.path.as_deref().or(a.folder.as_deref()).and_then(|p| peer::mounts::resolve_for(store, p)).or_else(|| {
         if op == "move" {
-            a.to.as_deref().and_then(peer::mounts::resolve)
+            a.to.as_deref().and_then(|p| peer::mounts::resolve_for(store, p))
         } else {
             None
         }
@@ -191,6 +203,225 @@ pub fn dispatch(store: &Store, token: &Token, op: &str, a: &Args) -> Result<Valu
     out.map_err(|e| VaultError::internal(format!("serialize: {e}")))
 }
 
+/// `@x` or `@x/rest` where `x` is a LOCAL user (ASCII case ignored): `(user name, rest)`.
+fn local_user_mount(store: &Store, path: &str) -> Option<(String, String)> {
+    let rest = path.strip_prefix('@')?;
+    let (name, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    let cfg = crate::config::Config::load(&store.data_dir().join("vault.toml")).ok()?;
+    let user = cfg.users.iter().find(|u| u.name.eq_ignore_ascii_case(name))?;
+    Some((user.name.to_ascii_lowercase(), tail.to_string()))
+}
+
+/// Store path for `@x/rest`: `x/rest`, normalized. `@x` and `@x/` give `x`.
+fn local_store_path(owner: &str, tail: &str) -> Result<String> {
+    let t = tail.trim_matches('/');
+    let full = if t.is_empty() { owner.to_string() } else { format!("{owner}/{t}") };
+    crate::paths::normalize(&full)
+}
+
+/// Serve `@owner/...` for a local owner from the caller's shares. Reads use the read shares;
+/// `write`, `edit`, `delete` and `move` need a READWRITE share (`local_owner_write`); creating or
+/// revoking shares there is never allowed. `None`: not a local-owner path (peer logic applies).
+/// A path the caller may not see is `not_found`, in the same words as a missing note or folder.
+fn local_owner_op(store: &Store, token: &Token, op: &str, a: &Args) -> Option<Result<Value>> {
+    let first = a.path.as_deref().or(a.folder.as_deref());
+    let hit = first.and_then(|p| local_user_mount(store, p));
+    let to_hit = if op == "move" { a.to.as_deref().and_then(|p| local_user_mount(store, p)) } else { None };
+    if hit.is_none() && to_hit.is_none() {
+        return None;
+    }
+    if matches!(op, "share" | "share_create" | "share_revoke" | "share_with" | "revoke_share") {
+        return Some(Err(VaultError::forbidden("shared paths cannot be shared again; '@owner/...' only the owner shares")));
+    }
+    if matches!(op, "write" | "edit" | "delete" | "move") {
+        return Some(local_owner_write(store, token, op, a, hit, to_hit));
+    }
+    let (owner, tail) = hit?;
+    Some(local_owner_read(store, token, op, a, &owner, &tail))
+}
+
+/// Write through a readwrite share. Rules (docs/SHARING.md): the path is addressed as
+/// `@owner/...`; it must lie inside a share that is readwrite RIGHT NOW (owner active, owner's
+/// current access still readwrite, token full-scope and readwrite); `delete` and `move` never
+/// touch the share root (a shared folder or a shared single file); a `move` needs source and
+/// destination inside the same share. Everything else (`..`, symlinks, case, aliases) is stopped
+/// by `paths::normalize`, `local_user_mount` and the store's canonical-path checks against the
+/// principal built by `Store::with_rw_shares`.
+fn local_owner_write(
+    store: &Store,
+    token: &Token,
+    op: &str,
+    a: &Args,
+    hit: Option<(String, String)>,
+    to_hit: Option<(String, String)>,
+) -> Result<Value> {
+    let ro = || VaultError::forbidden("shared paths can be changed only through a share made readwrite by its owner");
+    let cfg = crate::config::Config::load(&store.data_dir().join("vault.toml"))?;
+    let now = crate::util::now_secs();
+    let (owner, tail) = hit.ok_or_else(ro)?;
+    let note = |tail: &str| -> Result<String> { crate::paths::note_path(&local_store_path(&owner, tail)?) };
+    let rel = note(&tail)?;
+    let rel_to = if op == "move" {
+        let (o2, t2) = to_hit.ok_or_else(ro)?;
+        if o2 != owner {
+            return Err(ro());
+        }
+        Some(note(&t2)?)
+    } else {
+        None
+    };
+    let rw = store.rw_shares_for_principal(&cfg, token, now);
+    let lc = |p: &str| match p.split_once('/') {
+        Some((h, r)) => format!("{}/{r}", h.to_ascii_lowercase()),
+        None => p.to_ascii_lowercase(),
+    };
+    let rw: Vec<String> = rw.iter().map(|p| lc(p)).collect();
+    let inside = |p: &str, share: &str| crate::paths::covers(share, &lc(p));
+    let shielded = |p: &str| -> Result<()> {
+        // `p` is inside some readwrite share; a stranger or a read share gets the plain refusal.
+        if rw.iter().any(|s| inside(p, s)) { Ok(()) } else { Err(ro()) }
+    };
+    // Strictly below a share root: that root is a shared folder, or the one shared file itself.
+    let below = |p: &str| rw.iter().any(|s| inside(p, s) && lc(p) != *s);
+    match op {
+        "write" | "edit" => shielded(&rel)?,
+        "delete" => {
+            shielded(&rel)?;
+            if !below(&rel) {
+                return Err(VaultError::forbidden("the root of a share cannot be deleted by the recipient"));
+            }
+        }
+        _ => {
+            let to = rel_to.as_deref().ok_or_else(ro)?;
+            shielded(&rel)?;
+            shielded(to)?;
+            if !rw.iter().any(|s| inside(&rel, s) && inside(to, s) && lc(&rel) != *s && lc(to) != *s) {
+                return Err(VaultError::forbidden("a move must stay inside one shared folder and cannot move the share root"));
+            }
+        }
+    }
+    let t = store.with_rw_shares(&cfg, token, now)?;
+    let ser = |e: serde_json::Error| VaultError::internal(format!("serialize: {e}"));
+    let mut v = match op {
+        "write" => {
+            let content = a.content.as_deref().ok_or_else(|| VaultError::bad_request("content is required"))?;
+            serde_json::to_value(store.write(&t, &rel, content, a.append.unwrap_or(false), a.expected_checksum.as_deref())?).map_err(ser)?
+        }
+        "edit" => {
+            let old = a.old.as_deref().ok_or_else(|| VaultError::bad_request("old is required"))?;
+            serde_json::to_value(store.edit(&t, &rel, old, a.new.as_deref().unwrap_or(""), a.expected_checksum.as_deref())?).map_err(ser)?
+        }
+        "delete" => serde_json::to_value(store.delete(&t, &rel)?).map_err(ser)?,
+        _ => serde_json::to_value(store.move_note(&t, &rel, rel_to.as_deref().unwrap_or(""), a.overwrite.unwrap_or(false))?).map_err(ser)?,
+    };
+    for k in ["path", "from", "to"] {
+        at_path(&mut v[k], &owner);
+    }
+    Ok(v)
+}
+
+fn local_owner_read(store: &Store, token: &Token, op: &str, a: &Args, owner: &str, tail: &str) -> Result<Value> {
+    let cfg = crate::config::Config::load(&store.data_dir().join("vault.toml"))?;
+    let t = store.with_shares(&cfg, token, crate::util::now_secs())?;
+    let rel = local_store_path(owner, tail)?;
+    let is_folder_op = matches!(op, "list" | "find" | "search");
+    let hide = |e: VaultError| -> VaultError {
+        if e.kind == crate::error::Kind::Forbidden {
+            let what = if is_folder_op { "folder" } else { "note" };
+            VaultError::not_found(format!("no {what} '{rel}'"))
+        } else {
+            e
+        }
+    };
+    let ser = |e: serde_json::Error| VaultError::internal(format!("serialize: {e}"));
+    let mut v = match op {
+        "read" => serde_json::to_value(store.read(&t, &rel).map_err(hide)?).map_err(ser)?,
+        "list" => serde_json::to_value(store.list(&t, &rel).map_err(hide)?).map_err(ser)?,
+        "backlinks" => serde_json::to_value(store.backlinks(&t, &rel).map_err(hide)?).map_err(ser)?,
+        "find" => serde_json::to_value(
+            store
+                .find(
+                    &t,
+                    &crate::find::FindQuery {
+                        folder: rel.clone(),
+                        kind: a.kind.clone(),
+                        prefix: a.prefix.clone(),
+                        glob: a.glob.clone(),
+                        fm: crate::find::parse_fm(a.fm.as_ref())?,
+                        limit: a.limit,
+                        cursor: a.cursor.clone(),
+                        with_frontmatter: a.with_frontmatter.unwrap_or(false),
+                    },
+                )
+                .map_err(hide)?,
+        )
+        .map_err(ser)?,
+        "search" => {
+            let q = a.q.as_deref().ok_or_else(|| VaultError::bad_request("q (query) is required"))?;
+            serde_json::to_value(store.search(&t, q, Some(&rel)).map_err(hide)?).map_err(ser)?
+        }
+        other => return Err(VaultError::bad_request(format!("operation '{other}' is not available on '@{owner}/...'"))),
+    };
+    // Show the path the caller used: `x/...` becomes `@x/...` everywhere a result carries one.
+    match op {
+        "read" => at_path(&mut v["path"], owner),
+        "list" | "find" => {
+            at_path(&mut v["folder"], owner);
+            at_each(&mut v["entries"], "path", owner);
+        }
+        "search" => at_each(&mut v["hits"], "path", owner),
+        "backlinks" => {
+            at_path(&mut v["path"], owner);
+            at_each(&mut v["backlinks"], "path", owner);
+        }
+        _ => {}
+    }
+    Ok(v)
+}
+
+/// `owner` or `owner/rest` (a string value) becomes `@owner` or `@owner/rest`.
+fn at_path(v: &mut Value, owner: &str) {
+    if let Some(p) = v.as_str() {
+        if p == owner || p.strip_prefix(owner).is_some_and(|r| r.starts_with('/')) {
+            *v = Value::String(format!("@{p}"));
+        }
+    }
+}
+
+fn at_each(list: &mut Value, key: &str, owner: &str) {
+    if let Some(items) = list.as_array_mut() {
+        for it in items {
+            at_path(&mut it[key], owner);
+        }
+    }
+}
+
+/// S20: the user-level share ops. They run with the caller's own token (no `with_shares`), so an
+/// admin gets no extra reach: only the owner of a home shares paths in it.
+fn user_share_op(store: &Store, token: &Token, op: &str, a: &Args) -> Result<Value> {
+    let cfg = crate::config::Config::load(&store.data_dir().join("vault.toml"))?;
+    let dir = store.data_dir();
+    let now = crate::util::now_secs();
+    match op {
+        "share_with" => {
+            let path = need_path(a)?;
+            let with = a.with.as_deref().ok_or_else(|| VaultError::bad_request("with is required: a user name, name@host or public"))?;
+            let access = match a.access.as_deref().map(str::trim).unwrap_or("read").to_ascii_lowercase().as_str() {
+                "read" => crate::config::Access::Read,
+                "readwrite" => crate::config::Access::ReadWrite,
+                other => return Err(VaultError::bad_request(format!("access must be 'read' or 'readwrite', not '{other}'"))),
+            };
+            crate::user_share_ops::share_with(&cfg, store, dir, token, path, with, access, a.expires_in_days, now)
+        }
+        "list_shares" => crate::user_share_ops::list_shares(&cfg, store, dir, token, now),
+        "revoke_share" => {
+            let id = a.id.as_deref().ok_or_else(|| VaultError::bad_request("id is required"))?;
+            crate::user_share_ops::revoke_share(&cfg, store, dir, token, id, now)
+        }
+        _ => crate::user_share_ops::shared_with_me(&cfg, store, dir, token, now),
+    }
+}
+
 fn share_op(store: &Store, token: &Token, op: &str, a: &Args) -> Result<Value> {
     let action = match op {
         "share_create" => "create",
@@ -202,7 +433,7 @@ fn share_op(store: &Store, token: &Token, op: &str, a: &Args) -> Result<Value> {
         "create" => {
             let path = need_path(a)?;
             // F13: a link on a mounted path is made by the owner, which returns its own URL.
-            if peer::mounts::resolve(path).is_some() {
+            if peer::mounts::resolve_for(store, path).is_some() {
                 return peer::viewer::share_create_on_mount(store, token, a);
             }
             share::create(store, token, path, a.expires_in_days, a.never.unwrap_or(false))
@@ -210,7 +441,7 @@ fn share_op(store: &Store, token: &Token, op: &str, a: &Args) -> Result<Value> {
         "revoke" => {
             let id = a.id.as_deref().ok_or_else(|| VaultError::bad_request("id is required"))?;
             // F13: `{id, path: "@alias/..."}` revokes a link that lives on the owner.
-            if a.path.as_deref().and_then(peer::mounts::resolve).is_some() {
+            if a.path.as_deref().and_then(|p| peer::mounts::resolve_for(store, p)).is_some() {
                 return peer::viewer::share_revoke_on_mount(store, token, a);
             }
             share::revoke(store, token, id)
@@ -242,7 +473,7 @@ pub const OPS: [&str; 13] = [
 pub fn is_audited(op: &str) -> bool {
     matches!(
         op,
-        "write" | "edit" | "delete" | "move" | "share" | "share_create" | "share_revoke"
+        "write" | "edit" | "delete" | "move" | "share" | "share_create" | "share_revoke" | "share_with" | "revoke_share"
     )
 }
 

@@ -23,14 +23,15 @@ const USAGE: &str = "usage:
   vault grant NAME FOLDER read|readwrite [--as ADMIN] [--data DIR]
   vault add-token USER LABEL [--grant FOLDER:read|readwrite]... [--as ADMIN] [--data DIR]
   vault add-user NAME [--role owner|member]     (owner = admin role, member = user)
-  vault new-token --user U --root P[,P] --access read|readwrite --label L [--expires-days N] [--as ADMIN] [--data DIR]
+  vault new-token --user U --label L [--root P[,P] --access read|readwrite] [--expires-days N] [--as ADMIN] [--data DIR]
   vault list-tokens [--user U]  |  vault revoke-token LABEL (or --label L)
   vault grant add|list|rm --user U --folder F --access A     (rm and list need no --access)
   vault user invite NAME [--as ADMIN] [--host H] [--ttl-hours N] [--data DIR]   (one-time link to set or reset the password; shown once)
   vault user list | disable NAME | enable NAME | delete NAME --confirm NAME [--as ADMIN] [--data DIR]
   vault hash-token                              (token on stdin, min 32 chars, prints sha256)
   Once any admin user exists, user/grant commands need --as <admin>. There is no web admin.
-  vault peer ...  |  vault inbox ...            (federation; inbox: setup --a U --b U [--pattern inbox/to-{name}/] [--archive {name}/mail-archive/|off])
+  vault peer ...                                (federation)
+  vault hook list | test NAME --data DIR        (change hooks in hooks.toml; docs/HOOKS.md)
   vault new-token                               (prints a fresh token and its sha256)";
 
 #[tokio::main]
@@ -41,8 +42,8 @@ async fn main() {
             println!("vault {}", env!("CARGO_PKG_VERSION"));
             0
         }
+        Some("hook") => hook_cmd(&args[2..]).await,
         Some("peer") => vault::peer::cli::run(&args[2..]),
-        Some("inbox") => vault::inbox::run(&args[2..]),
         Some("healthcheck") => healthcheck(&args[2..]),
         Some("init") => init(&args[2..]),
         Some("serve") => serve(&args[2..]).await,
@@ -437,12 +438,17 @@ fn need_folder(v: &Option<String>) -> Result<String, String> {
 fn cmd_new_token(cfg: &mut Config, o: &Opts, _data: &Path) -> Result<String, String> {
     let user = need(&o.user, "--user")?;
     let label = need(&o.label, "--label")?;
-    let access = need(&o.access, "--access")?;
-    let roots = o.root.clone().ok_or("--root is required (use \"\", . or / for the whole tree)")?;
+    // No --root: the token inherits everything its user has (live). --root narrows it.
+    let roots = o.root.clone();
     // A lone "", "." or "/" is the whole tree. Inside a list an empty item is a typo (a stray
     // comma must never widen a token to everything), so it is refused.
     let mut grants = Vec::new();
-    let items: Vec<&str> = if matches!(roots.trim(), "" | "." | "/" | "./") { vec!["/"] } else { roots.split(',').collect() };
+    let access = if roots.is_some() { need(&o.access, "--access")? } else { String::new() };
+    let items: Vec<&str> = match roots.as_deref() {
+        None => Vec::new(),
+        Some(r) if matches!(r.trim(), "" | "." | "/" | "./") => vec!["/"],
+        Some(r) => r.split(',').collect(),
+    };
     for r in items {
         if r.trim().is_empty() {
             return Err("--root has an empty item; write the whole tree as a single / (or .)".to_string());
@@ -467,11 +473,11 @@ fn cmd_new_token(cfg: &mut Config, o: &Opts, _data: &Path) -> Result<String, Str
 fn cmd_list_tokens(cfg: &mut Config, o: &Opts, _data: &Path) -> Result<String, String> {
     let mut out = Vec::new();
     for t in users_admin::list_tokens(cfg, o.user.as_deref()) {
-        let roots: Vec<String> = t
-            .grants
-            .iter()
-            .map(|g| format!("{}:{}", g.folder, users_admin::access_word(g.access)))
-            .collect();
+        let roots: Vec<String> = if t.grants.is_empty() {
+            vec!["(all the user has)".to_string()]
+        } else {
+            t.grants.iter().map(|g| format!("{}:{}", g.folder, users_admin::access_word(g.access))).collect()
+        };
         let exp = match t.expires_at {
             Some(e) if e <= now_secs() => "expired".to_string(),
             Some(e) => format!("expires_unix={e}"),
@@ -572,6 +578,64 @@ fn cmd_user(cfg: &mut Config, o: &Opts, data: &Path) -> Result<String, String> {
     }
 }
 
+/// `vault hook list|test NAME --data DIR`: check `hooks.toml`, or send one made-up change so
+/// the receiving end can be tried without touching a note.
+async fn hook_cmd(args: &[String]) -> i32 {
+    let opts = match parse_opts(args) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
+            return 2;
+        }
+    };
+    let Some(data) = opts.data else {
+        eprintln!("--data DIR or VAULT_DATA is required");
+        return 2;
+    };
+    let hooks = match vault::hooks::load(&data) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let words: Vec<&str> = opts.positional.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["list"] => {
+            for h in &hooks {
+                println!("{}\towner {}\t{}", h.name, h.owner, h.folders.join(", "));
+            }
+            0
+        }
+        ["test", name] => {
+            let Some(hook) = hooks.iter().find(|h| h.name == *name) else {
+                eprintln!("no hook '{name}'");
+                return 1;
+            };
+            let sample = vault::hooks::Seen {
+                kind: vault::hooks::Kind::Created,
+                path: format!("{}/hook-test.md", hook.folders[0].trim_matches('/')).trim_start_matches('/').to_string(),
+                from: None,
+                actor: "hook-test".to_string(),
+            };
+            match vault::hooks::deliver(&data, hook, &[sample]).await {
+                Ok(status) => {
+                    println!("sent, HTTP {status}");
+                    0
+                }
+                Err(f) => {
+                    eprintln!("failed: {}", f.message);
+                    1
+                }
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            2
+        }
+    }
+}
+
 async fn serve(args: &[String]) -> i32 {
     let opts = match parse_opts(args) {
         Ok(o) => o,
@@ -610,8 +674,8 @@ async fn serve(args: &[String]) -> i32 {
         }
         trust_proxy = cfg.trust_proxy.clone();
     }
-    let app = match http::app(&data) {
-        Ok(app) => app,
+    let (app, state) = match http::app_with_state(&data, std::sync::Arc::new(vault::peer::limits::SystemClock)) {
+        Ok(x) => x,
         Err(e) => {
             eprintln!("{e}");
             return 1;
@@ -628,6 +692,7 @@ async fn serve(args: &[String]) -> i32 {
     println!("vault listening on {addr}, data dir {}", data.display());
     // The background tick (access request expiry, answer pushes); it ends with the server.
     let tick = vault::access::answer::spawn_tick(data.clone(), vec![vault::access::outbound::poll_hook()]);
+    let hooks = vault::hooks::spawn(state, vault::hooks::default_backoff());
     let code = match http::serve_with(listener, app, http::ServeLimits { exempt: trust_proxy, ..Default::default() }).await {
         Ok(()) => 0,
         Err(e) => {
@@ -636,6 +701,7 @@ async fn serve(args: &[String]) -> i32 {
         }
     };
     tick.shutdown().await;
+    hooks.abort();
     code
 }
 

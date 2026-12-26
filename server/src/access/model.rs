@@ -206,17 +206,12 @@ pub fn validate_text(s: &str, max: usize, what: &str) -> Result<()> {
     bounded(s, max, what)
 }
 
-/// The level rule across servers (user decision): `readwrite` only over an `active` (paired)
-/// peer, never over an `introduced` one, and only while `[access] allow_readwrite` is on.
-pub fn check_level(cfg: &AccessConfig, level: Access, peer_active: bool) -> Result<()> {
-    if level == Access::ReadWrite {
-        if !peer_active {
-            return Err(VaultError::forbidden("readwrite needs a paired server; across an unpaired server only read can be requested or granted")
-                .with_details(json!({ "reason": "readwrite_needs_pairing" })));
-        }
-        if !cfg.allow_readwrite {
-            return Err(VaultError::forbidden("readwrite access requests are switched off on this server").with_details(json!({ "reason": "readwrite_disabled" })));
-        }
+/// The level rule across servers: `readwrite` may be asked of and given to any server, paired
+/// or not, while `[access] allow_readwrite` is on. Granting it to a server that was never paired
+/// additionally needs a verified key (`check_delegation`).
+pub fn check_level(cfg: &AccessConfig, level: Access) -> Result<()> {
+    if level == Access::ReadWrite && !cfg.allow_readwrite {
+        return Err(VaultError::forbidden("readwrite access requests are switched off on this server").with_details(json!({ "reason": "readwrite_disabled" })));
     }
     Ok(())
 }
@@ -438,11 +433,11 @@ impl Outgoing {
     /// Store a request for `req.user`. Caps: `out_pending_per_user` pending and
     /// `out_per_user_per_day` created in the last 24 h. `peer_active` is whether the target
     /// server is a paired (`active`) peer: `readwrite` is refused otherwise (`check_level`).
-    pub fn insert(&mut self, req: OutRequest, cfg: &AccessConfig, peer_active: bool, now: u64) -> Result<()> {
+    pub fn insert(&mut self, req: OutRequest, cfg: &AccessConfig, now: u64) -> Result<()> {
         if !valid_request_id(&req.id) {
             return Err(VaultError::bad_request("request id must look like ar_<ULID>"));
         }
-        check_level(cfg, req.level, peer_active)?;
+        check_level(cfg, req.level)?;
         if self.requests.iter().any(|r| r.id == req.id) {
             return Err(VaultError::conflict("request id is already in use"));
         }
@@ -544,8 +539,10 @@ pub struct DelegationInput<'a> {
     pub cfg: &'a Config,
     /// The local user handing access out (U2).
     pub granter: &'a str,
-    /// Whether the receiving server is an `active` (paired) peer; `introduced` allows `read` only.
-    pub peer_active: bool,
+    /// Whether the receiving server's key is trusted for writing: it is an `active` (paired)
+    /// peer, or a user here verified its fingerprint. Only matters for `readwrite`, and only while
+    /// `[access] readwrite_needs_verified_key` is on.
+    pub key_verified: bool,
     /// U2's own cap in days (policy `max_duration_days`); the effective cap is the smaller of
     /// this and `[access] max_grant_days` (0 or none = no cap).
     pub max_duration_days: Option<u64>,
@@ -556,21 +553,11 @@ fn refuse(reason: &'static str, message: impl Into<String>) -> VaultError {
     VaultError::forbidden(message).with_details(json!({ "reason": reason }))
 }
 
-/// Folders the server keeps for itself, never delegable: the notification area, the trash, and
-/// other users' mailboxes (`inbox/to-<other>`), and the folder `inbox` that would contain them.
-fn reserved(folder: &str, granter: &str) -> bool {
+/// Folders the server keeps for itself, never delegable: the notification area and the trash.
+fn reserved(folder: &str) -> bool {
     let first = folder.split('/').next().unwrap_or("");
     if first == "access-requests" || first == ".trash" {
         return true;
-    }
-    if folder == "inbox" {
-        return true;
-    }
-    if let Some(rest) = folder.strip_prefix("inbox/") {
-        let seg = rest.split('/').next().unwrap_or("");
-        if seg.starts_with("to-") && seg != format!("to-{granter}") {
-            return true;
-        }
     }
     false
 }
@@ -578,22 +565,30 @@ fn reserved(folder: &str, granter: &str) -> bool {
 /// The folders `user` may delegate right now: its grants marked `delegate = true`, or none for
 /// a missing or disabled user. For the answer form of the viewer (not for push replies).
 pub fn delegable_folders(cfg: &Config, user: &str) -> Vec<Grant> {
-    cfg.user(user).filter(|u| u.is_active()).map(|u| u.delegable_grants()).unwrap_or_default()
+    let Some(u) = cfg.user(user).filter(|u| u.is_active()) else { return Vec::new() };
+    let mut out = u.delegable_grants();
+    // The user's own home, when a grant reaches it, needs no delegate mark.
+    let home = u.name.clone();
+    let level = u.grants.iter().filter(|g| paths::covers(&g.folder, &home)).map(|g| g.access).max();
+    if let Some(access) = level.filter(|_| crate::config::home_owner(cfg, &home).is_some() && !out.iter().any(|g| g.folder == home)) {
+        out.push(Grant { folder: home, access });
+    }
+    out
 }
 
 /// The rule at grant time, all or nothing. For each wish:
 /// 1. the folder is normalized, not under `@`, not reserved, not the whole root (unless
 ///    `[access] allow_root_delegation`);
-/// 2. a delegable grant of the granter covers it with access at least the wished level (a
+/// 2. a delegable grant of the granter (in the granter's own home: any grant) covers it with access at least the wished level (a
 ///    `read` grant with `delegate` gives only `read`; a narrower folder inside it is fine);
-/// 3. across an `introduced` server only `read` (`check_level`), and `readwrite` only while
-///    `[access] allow_readwrite` is on;
+/// 3. `readwrite` only while `[access] allow_readwrite` is on, and to a server that was never
+///    paired only once its key is verified (`readwrite_needs_verified_key`);
 /// 4. the duration is within the cap (`duration_days` of `None` means "until revoked" and is
 ///    refused when a cap exists); the result carries `expires_at`.
 ///
 /// The granter must exist and be active. Errors are `forbidden` with a `reason`:
 /// `granter_unavailable`, `not_delegable`, `root_not_allowed`, `reserved_folder`,
-/// `mount_not_allowed`, `readwrite_needs_pairing`, `readwrite_disabled`, `duration_too_long`.
+/// `mount_not_allowed`, `readwrite_needs_verified_key`, `readwrite_disabled`, `duration_too_long`.
 pub fn check_delegation(inp: &DelegationInput, wishes: &[Wish], duration_days: Option<u64>) -> Result<Vec<Delegated>> {
     if wishes.is_empty() {
         return Err(VaultError::bad_request("nothing to grant"));
@@ -621,7 +616,7 @@ pub fn check_delegation(inp: &DelegationInput, wishes: &[Wish], duration_days: O
         if folder.starts_with('@') {
             return Err(refuse("mount_not_allowed", "mounts (@...) cannot be shared on"));
         }
-        if reserved(&folder, inp.granter) {
+        if reserved(&folder) {
             return Err(refuse("reserved_folder", "that folder is kept by the server and cannot be shared"));
         }
         if folder.is_empty() && !ac.allow_root_delegation {
@@ -631,8 +626,14 @@ pub fn check_delegation(inp: &DelegationInput, wishes: &[Wish], duration_days: O
         if let Err(m) = crate::config::check_home_grant(inp.cfg, inp.granter, &folder) {
             return Err(refuse("private_home", m));
         }
-        check_level(ac, w.access, inp.peer_active)?;
-        let covered = delegable.iter().any(|g| paths::covers(&g.folder, &folder) && g.access >= w.access);
+        check_level(ac, w.access)?;
+        if w.access == Access::ReadWrite && ac.readwrite_needs_verified_key && !inp.key_verified {
+            return Err(refuse("readwrite_needs_verified_key", "confirm the other server's key fingerprint before giving it write access"));
+        }
+        // The owner of a home hands out any path of it without a delegate mark (as in SHARING.md).
+        let own_home = crate::config::home_owner(inp.cfg, &folder).is_some_and(|o| o.eq_ignore_ascii_case(inp.granter));
+        let held = if own_home { &user.grants } else { &delegable };
+        let covered = held.iter().any(|g| paths::covers(&g.folder, &folder) && g.access >= w.access);
         if !covered {
             return Err(refuse("not_delegable", "you may not hand that folder out at that level"));
         }

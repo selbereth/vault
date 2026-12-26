@@ -952,7 +952,7 @@ fn detail_html(state: &AppState, who: &Who, pg: &Page, name: &str, flash: Option
         let mut rows = String::new();
         for t in &toks {
             let scope = if t.grants.is_empty() {
-                "nothing".to_string()
+                "everything the user has".to_string()
             } else {
                 t.grants.iter().map(|g| format!("{} ({})", esc(&paths::show_folder(&g.folder)), ua::access_word(g.access))).collect::<Vec<_>>().join(", ")
             };
@@ -1254,8 +1254,11 @@ fn do_action(state: &AppState, who: &Who, base: String, name: &str, action: &str
             }
             let answer = checked(f, "answer_access");
             let token = mutate(state, who, base, |tx| {
-                let mut grants: Vec<Grant> = tx.cfg.user(name).ok_or_else(|| no_user(name))?.grants.clone();
+                // Own token: no grants (inherits the user's current grants). For someone else:
+                // their folders outside the private home.
+                let mut grants: Vec<Grant> = Vec::new();
                 if !tx.actor.eq_ignore_ascii_case(name) {
+                    grants = tx.cfg.user(name).ok_or_else(|| no_user(name))?.grants.clone();
                     grants.retain(|g| crate::config::home_owner(&tx.cfg, &g.folder).is_none());
                 }
                 let exp = days.map(|d| tx.now + d * 86_400);

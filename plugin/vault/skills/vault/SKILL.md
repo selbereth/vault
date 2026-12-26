@@ -1,6 +1,6 @@
 ---
 name: vault
-description: Use when reading, searching, writing or sharing notes on the user's Vault server (MCP server `vault`), including project notes, daily logs, inbox mail and notes from other people's servers under `@alias/`.
+description: Use when reading, searching, writing or sharing notes on the user's Vault server (MCP server `vault`), including project notes, daily logs, sharing notes with others, mail between people, and notes shared with the user under `@owner/` or from other servers under `@alias/`.
 ---
 
 # Vault
@@ -16,18 +16,19 @@ The plugin reads `VAULT_URL` (server address, e.g. `https://your-vault-host`) an
 - `whoami`: user, token label and grants. Call first when unsure what you may do.
 - `list` (`folder`, optional): one folder, not recursive. `find` (`folder`, `type` note|folder|all, `prefix`, `glob`, `fm` frontmatter filters such as `{"status":"open"}`, `with_frontmatter`, `limit` 1-500, `cursor`): recursive; pass `next_cursor` as `cursor` for the next page.
 - `read` (`path`): content, `checksum`, frontmatter, body, links. `search` (`q`, `folder`): keyword line match, not a question: use 1 to 3 distinctive words, never a sentence. A multi-word query is tried as one phrase first, then falls back to lines with any word (`match_mode`). Max 200 hits (`truncated`). Empty result: retry with fewer or different words, or use `find`. `backlinks` (`path`).
-- `write` (`path`, `content`, `append`, `expected_checksum`), `edit` (`path`, `old`, `new`, `expected_checksum`), `move` (`path`, `to`, `overwrite`), `delete` (`path`). Writes need a readwrite grant.
-- `share_create` (`path`, `expires_in_days` default 14, or `never: true`), `share_list`, `share_revoke` (`id`). The relative `url` is shown once. Ask the user for the lifetime; offer 1, 7, 14 (default), 30 days or never.
+- `write` (`path`, `content`, `append`, `expected_checksum`: required to replace an existing note), `edit` (`path`, `old`, `new`, `expected_checksum`), `move` (`path`, `to`, `overwrite`), `delete` (`path`). Writes need a readwrite grant.
+- Sharing (four tools, owner only): `share_with` (`path`, `with`, `access` `read` or `readwrite`, `expires_in_days`), `list_shares`, `revoke_share` (`id`), `shared_with_me`. `with` is a local user name, `name@host` (a person on a paired server) or `public`. Only a file or folder in the user's OWN home can be shared; a path under `@owner/` cannot be re-shared. `access: "readwrite"` works for a local user name only: that person may then write, edit, append, create, delete and move notes inside the shared path (not the share root itself); it needs the owner to hold readwrite on the path and drops to read when the owner loses it. Shares to `name@host` and public links are read only. A public link returns a relative `url` once (`/view/<path>?share=<secret>`); it has no expiry unless `expires_in_days` is given, so ask the user for the lifetime and offer 1, 7, 14, 30 days or never. Local and `name@host` shares can be seen with `list_shares` and ended with `revoke_share`; ids start `us_` (local), `pg_` (other server), `shl_` (public). Older `share_create` / `share_list` / `share_revoke` links still work as public links but prefer the new tools.
+- Receiving: `shared_with_me` lists what other users on this server share with you; read each at `@<owner>/<path>`. The `access` field says `read` or `readwrite`. With `readwrite`, write, edit, delete and move using the same `@<owner>/<path>` paths, only inside the share; a move must stay inside one share; you cannot delete or move a shared folder's root or a shared single file, and you cannot share anything on. Your writes count against the owner's quota.
 
 ## Conventions
 
-- Read before you write. Pass the `checksum` from `read` as `expected_checksum` to `write` (recommended) and `edit` (required).
-- `write` without `append` replaces the whole note. Use `edit` (old text must match exactly once) or `append: true` for small changes.
+- Read before you write. Pass the `checksum` from `read` as `expected_checksum` to `write` of an EXISTING note and to `edit`: both are required, for every note including `@owner/` ones; a missing or stale checksum is refused with `conflict`. A new note and `append: true` need none.
+- `write` without `append` replaces the whole note (needs `expected_checksum`). Use `edit` (old text must match exactly once) or `append: true` for small changes.
 - On `conflict` the note changed: `read` again, merge, retry. Never overwrite blindly.
 - `delete` moves a note to the trash (gone for everyone by path); tell the user. `move` refuses to overwrite unless `overwrite: true`; links in other notes are not rewritten.
-- Access is per folder. `forbidden` or `not_found` means no grant (read-only tokens cannot write). Do not try to work around it.
+- A token has the access of its user (live: if the user's access changes, so does the token's) unless it was limited to some folders. Access is per folder. `forbidden` or `not_found` means no grant (read-only tokens cannot write). Do not try to work around it.
 - Notes from other Vault servers appear under `@<alias>/`. Use them like any path; the owner's server decides. `peer_unreachable` means their server is offline: say so, do not guess contents.
-- Inbox: mail lives in `inbox/to-<name>/`. Notes carry frontmatter `from` (set by the server), `date`, `type` (`status`, `question`, `todo`, `fyi`) and `urgent`. Read urgent ones first. Do not delete mail; move filed notes to your own mail archive.
+- Mail: there is no `inbox/` folder. Each person keeps a folder for the other in their own home (for example `nick/to-sam`) and shares it with that person using `share_with`. To send, write into your own folder (or, when the other person shared a folder with you as `readwrite`, write into `@<owner>/to-<you>/...`; then one shared folder can carry both directions); to receive, call `shared_with_me` and read `@<owner>/to-<you>/...`. Notes may carry frontmatter `from`, `date`, `type` (`status`, `question`, `todo`, `fyi`) and `urgent`; read urgent ones first. File what a mail says into your own notes; do not delete anyone's mail.
 - Never print or store the token.
 
 ## Admin tools (only with an admin's full-access token)

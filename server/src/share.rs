@@ -5,8 +5,8 @@
 //! - Creator must hold readwrite on the target through the creating token's own scope
 //!   (`Store::share_target` checks read; `create` checks readwrite). Read-only principals cannot
 //!   create links. At every use the link is clamped to the creator's CURRENT grants.
-//! - Lifetime: `expires_in_days` (1 or more, no maximum), default 14 when nothing is said, or
-//!   `never: true` for a link with no expiry. Revocation is checked on every use.
+//! - Lifetime: no expiry unless `expires_in_days` (1 or more, no maximum) is given. `never: true`
+//!   is the same as the default and cannot be combined with `expires_in_days`. Revocation is checked on every use.
 //! - Only the creator (same user name) can revoke or list their links, and only through a token
 //!   that covers the target (list: read; revoke: readwrite), so tokens never exceed their scope.
 //! - Updates take `SHARES_LOCK` and write through a unique temp file (mode 0600).
@@ -167,15 +167,17 @@ pub fn find_active(shares: &[ShareRecord], secret: &str, now: u64) -> Option<Sha
 /// or the creator no longer has read access to the target. This holds for never-expiring links
 /// as well, because nothing here looks at the expiry.
 pub fn principal(rec: &ShareRecord, cfg: &Config) -> Option<Token> {
-    let user = cfg.user(&rec.created_by)?;
-    let base = if rec.created_via_token.is_empty() {
+    let user = cfg.user(&rec.created_by).filter(|u| u.is_active())?;
+    // A link made from a web session records `session:<user>`; it has no stored token, so it
+    // resolves through the creator user like the empty label (who must still be active).
+    let base = if rec.created_via_token.is_empty() || rec.created_via_token.starts_with("session:") {
         user.grants.clone()
     } else {
         let t = cfg
             .tokens
             .iter()
             .find(|t| t.label == rec.created_via_token && t.user == rec.created_by)?;
-        intersect(&t.grants, &user.grants)
+        crate::config::token_effective_grants(&t.grants, &user.grants)
     };
     let target = [Grant { folder: rec.target.clone(), access: Access::Read }];
     let grants: Vec<Grant> = intersect(&target, &base);
@@ -209,10 +211,12 @@ pub fn create(store: &Store, token: &Token, path: &str, days: Option<u64>, never
     if never && days.is_some() {
         return Err(VaultError::bad_request("give either expires_in_days or never=true, not both"));
     }
-    let days = days.unwrap_or(DEFAULT_DAYS);
-    if days == 0 {
+    if days == Some(0) {
         return Err(VaultError::bad_request("expires_in_days must be 1 or more"));
     }
+    // No expiry argument means the link never expires.
+    let never = never || days.is_none();
+    let days = days.unwrap_or(0);
     let (target, kind) = store.share_target(token, path)?;
     // The creator must hold readwrite on the target through THIS token's scope, so a token
     // that is read-only for a folder cannot mint a public link to it.
@@ -276,10 +280,11 @@ pub fn revoke(store: &Store, token: &Token, id: &str) -> Result<Value> {
         .iter_mut()
         .find(|s| s.id == id)
         .ok_or_else(|| VaultError::not_found(format!("no share '{id}'")))?;
-    // The link must be the caller's own AND inside what this token may write (SR6 #4), so a
-    // read-only or folder-scoped token cannot cut off links it could not have made. The
+    // Only the creator (name compared case-insensitively) may revoke, AND the token must still
+    // cover the target (SR6 #4): a narrowed token cannot cut off links outside its scope. A full
+    // login cannot be told apart from a token here, so the scope check always applies. The
     // refusal looks like an unknown id.
-    if rec.created_by != token.user || !can_share(token, &rec.target) {
+    if !rec.created_by.eq_ignore_ascii_case(&token.user) || !can_share(token, &rec.target) {
         return Err(VaultError::not_found(format!("no share '{id}'")));
     }
     if rec.revoked_at.is_none() {
@@ -294,7 +299,7 @@ pub fn list(store: &Store, token: &Token) -> Result<Value> {
     let now = now_secs();
     let rows: Vec<Value> = load(store.data_dir())?
         .into_iter()
-        .filter(|s| s.created_by == token.user && crate::store::access_for(token, &s.target).is_some())
+        .filter(|s| s.created_by.eq_ignore_ascii_case(&token.user) && crate::store::access_for(token, &s.target).is_some())
         .map(|s| {
             let state = if s.revoked_at.is_some() {
                 "revoked"

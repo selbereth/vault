@@ -1,6 +1,6 @@
 # Vault plugin
 
-Connects Claude to a Vault notes server (MCP at `${VAULT_URL}/mcp`) and adds the `vault` skill (tool names, checksum and conflict rules, trash, grants, `@alias/` paths, inbox, access requests).
+Connects Claude to a Vault notes server (MCP at `${VAULT_URL}/mcp`) and adds the `vault` skill (tool names, checksum and conflict rules, trash, grants, `@alias/` paths, the four share tools, access requests).
 
 ## Contents
 
@@ -23,4 +23,4 @@ The custom connector UI takes the URL (`https://your-vault-host/mcp`) and the be
 
 Not done: it could not be uploaded from the build environment. Add `vault-plugin.zip` (or this folder) to the `claude-plugins` marketplace through the claude.ai plugin/marketplace settings. The exact menu path and whether a zip is required are unconfirmed; the existing plugins (`vault-tools`, `orchestrator`) use the same layout (`.claude-plugin/plugin.json` plus `skills/`).
 
-Need a token for this plugin? Sign in to the Vault web page, open `/account`, and create one under Tokens (pick the folders and read or read and write; it is shown once). No command line needed.
+Need a token for this plugin? Sign in to the Vault web page, open `/account`, and create one under Tokens (by default it gets everything you have, now and later; optionally tick "Limit to" folders and read or read and write to make it narrower; it is shown once). No command line needed.

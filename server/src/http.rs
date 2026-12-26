@@ -294,6 +294,7 @@ pub fn app_with_state(data_dir: &Path, clock: Arc<dyn Clock>) -> Result<(Router,
         .merge(crate::admin_http::routes())
         .merge(crate::admin_view::routes())
         .merge(crate::access::view::routes())
+        .merge(crate::shares_view::routes())
         .merge(peer::router(state.clone()))
         .layer(small)
         .layer(middleware::from_fn_with_state(state.clone(), hardening))
@@ -359,7 +360,7 @@ fn with_security_headers(mut resp: Response) -> Response {
     h.remove("x-powered-by");
     for (name, value) in [
         ("x-content-type-options", "nosniff"),
-        ("referrer-policy", "no-referrer"),
+        ("referrer-policy", "same-origin"),
         ("cache-control", "no-store"),
         ("content-security-policy", DEFAULT_CSP),
         ("x-frame-options", "DENY"),

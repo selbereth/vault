@@ -24,7 +24,7 @@ pub fn render(heading: &str) -> String {
     out.push_str(&format!("# {heading}\n\n"));
     out.push_str(
         "Vault is a markdown notes server. Notes are files under one root. Each user sees only the \
-folders granted to them, and each agent token sees at most the grants of its user.\n\n",
+folders granted to them, and each agent token sees the grants of its user (live), or fewer when it was limited to some folders.\n\n",
     );
     out.push_str(RAW_ACCESS);
     out.push_str("## Authentication\n\n");
@@ -34,7 +34,7 @@ folders granted to them, and each agent token sees at most the grants of its use
     out.push_str("## Agent API\n\n");
     out.push_str("- `POST /api/<tool>` with a JSON body of the arguments below (bearer auth).\n");
     out.push_str("- `POST /mcp` is MCP over streamable HTTP (JSON responses). Methods: `initialize`, `ping`, `tools/list`, `tools/call`.\n");
-    out.push_str("- `read` returns `checksum` (sha256 hex). Pass it as `expected_checksum` to `write` or `edit`.\n");
+    out.push_str("- `read` returns `checksum` (sha256 hex). Pass it as `expected_checksum` to `write` (replacing an existing note) or `edit`; both are refused without it. A new note and `append` need none.\n");
     out.push_str("- Failed operations are tool results with `isError: true` over MCP.\n\n");
     out.push_str("## Tools\n\n");
     let tools: Value = mcp::tool_defs();
@@ -110,7 +110,7 @@ fn text_response(body: String) -> Response {
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, "text/plain; charset=utf-8".parse().unwrap());
     h.insert("x-content-type-options", "nosniff".parse().unwrap());
-    h.insert("referrer-policy", "no-referrer".parse().unwrap());
+    h.insert("referrer-policy", "same-origin".parse().unwrap());
     resp
 }
 

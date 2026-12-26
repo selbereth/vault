@@ -2,9 +2,11 @@
 //! (stored as sha256), and the `trust_proxy` flag. Missing file means no users and no tokens,
 //! so everything is denied (default deny).
 //!
-//! Grant rule for tokens: a token's effective grants are the pairwise intersection of its own
-//! grants and its user's grants (see `intersect`). A token can therefore narrow its user but
-//! never widen it, whatever the file says. Creation (`vault add-token`) also refuses a wider grant.
+//! Grant rule for tokens: a token WITH explicit grants has as effective grants the pairwise
+//! intersection of its own grants and its user's grants (see `intersect`). A token with NO
+//! grants (the default) inherits its user's CURRENT grants live (`token_effective_grants`). Either
+//! way a token can narrow its user but never widen it, whatever the file says. Creation
+//! (`vault add-token`) also refuses a wider grant.
 
 use std::{collections::{HashMap, HashSet}, fs, io::Write, path::Path};
 
@@ -29,7 +31,7 @@ pub enum Access {
     ReadWrite,
 }
 
-/// Kind of one frontmatter field in an inbox schema. Named options, nothing else is accepted
+/// Kind of one frontmatter field in a note schema. Named options, nothing else is accepted
 /// (a typo in the config file is refused with the list, because serde names the valid variants).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -52,7 +54,7 @@ fn is_true(b: &bool) -> bool {
     *b
 }
 
-/// One frontmatter field of an inbox schema (`[[inbox_schema.field]]`).
+/// One frontmatter field of a note schema (`[[note_schema.field]]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchemaField {
     pub name: String,
@@ -69,10 +71,10 @@ pub struct SchemaField {
     pub default: Option<String>,
 }
 
-/// Note-format rules for one folder (`[[inbox_schema]]`). Notes under `folder` (longest match
+/// Note-format rules for one folder (`[[note_schema]]`). Notes under `folder` (longest match
 /// wins) are checked and completed on write; notes elsewhere are never touched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InboxSchema {
+pub struct NoteSchema {
     /// Folder prefix the rules apply to ("" is the whole vault).
     pub folder: String,
     /// `false` turns the checks off for this folder (and for anything below it that has no
@@ -87,36 +89,36 @@ pub struct InboxSchema {
     pub fields: Vec<SchemaField>,
 }
 
-fn validate_schemas(list: &mut [InboxSchema]) -> std::result::Result<(), String> {
+fn validate_schemas(list: &mut [NoteSchema]) -> std::result::Result<(), String> {
     let mut seen = HashSet::new();
     for s in list.iter_mut() {
-        s.folder = paths::normalize(&s.folder).map_err(|e| format!("inbox_schema folder: {}", e.message))?;
+        s.folder = paths::normalize(&s.folder).map_err(|e| format!("note_schema folder: {}", e.message))?;
         if !seen.insert(s.folder.clone()) {
-            return Err(format!("inbox_schema: folder '{}' is listed twice", s.folder));
+            return Err(format!("note_schema: folder '{}' is listed twice", s.folder));
         }
         let mut names = HashSet::new();
         let bad_name = |n: &str| n.is_empty() || n.contains(|c: char| c.is_whitespace() || c == ':' || c == '#');
         if let Some(a) = &s.stamp_author {
             if bad_name(a) {
-                return Err(format!("inbox_schema '{}': stamp_author '{a}' is not a valid field name", s.folder));
+                return Err(format!("note_schema '{}': stamp_author '{a}' is not a valid field name", s.folder));
             }
             names.insert(a.clone());
         }
         for f in &s.fields {
             if bad_name(&f.name) {
-                return Err(format!("inbox_schema '{}': '{}' is not a valid field name", s.folder, f.name));
+                return Err(format!("note_schema '{}': '{}' is not a valid field name", s.folder, f.name));
             }
             if !names.insert(f.name.clone()) {
-                return Err(format!("inbox_schema '{}': field '{}' is listed twice (or is the stamp_author field)", s.folder, f.name));
+                return Err(format!("note_schema '{}': field '{}' is listed twice (or is the stamp_author field)", s.folder, f.name));
             }
             match f.kind {
                 FieldKind::Choice if f.values.is_empty() => {
-                    return Err(format!("inbox_schema '{}': choice field '{}' needs `values`", s.folder, f.name));
+                    return Err(format!("note_schema '{}': choice field '{}' needs `values`", s.folder, f.name));
                 }
                 FieldKind::Choice => {}
                 _ if !f.values.is_empty() => {
                     return Err(format!(
-                        "inbox_schema '{}': `values` only applies to kind = \"choice\" (field '{}' is {:?}); valid kinds: {}",
+                        "note_schema '{}': `values` only applies to kind = \"choice\" (field '{}' is {:?}); valid kinds: {}",
                         s.folder, f.name, f.kind, FieldKind::OPTIONS.join(", ")
                     ));
                 }
@@ -124,7 +126,7 @@ fn validate_schemas(list: &mut [InboxSchema]) -> std::result::Result<(), String>
             }
             if let Some(d) = &f.default {
                 crate::status::check_default(f, d)
-                    .map_err(|e| format!("inbox_schema '{}': default of '{}': {e}", s.folder, f.name))?;
+                    .map_err(|e| format!("note_schema '{}': default of '{}': {e}", s.folder, f.name))?;
             }
         }
     }
@@ -263,7 +265,7 @@ impl Default for AccessConfig {
             enabled: true,
             introductions: true,
             allow_readwrite: true,
-            readwrite_needs_verified_key: true,
+            readwrite_needs_verified_key: false,
             allow_root_delegation: false,
             request_ttl_days: 14,
             max_paths: 5,
@@ -372,7 +374,8 @@ pub struct Token {
     pub user: String,
     /// Lowercase hex sha256 of the bearer token (empty for synthetic principals).
     pub sha256: String,
-    /// Effective grants when returned by `Config::authenticate`; declared grants otherwise.
+    /// Effective grants when returned by `Config::authenticate`; declared grants otherwise
+    /// (stored tokens: empty declared grants mean "inherit the user's grants", not "nothing").
     pub grants: Vec<Grant>,
     /// Private homes (docs/PRIVATE-HOMES.md): which `<user>/` folders this principal may not
     /// enter whatever its grants say. Live principals get it from `Private::for_user`; stored
@@ -389,6 +392,9 @@ pub struct Private {
     pub homes: Vec<String>,
     /// Prefixes inside homes this principal may enter (first component lowercased).
     pub allow: Vec<String>,
+    /// Subset of `allow` (shared paths in other users' homes) that were shared READWRITE with this
+    /// principal. Only `Store::with_rw_shares` fills it; empty everywhere else.
+    pub rw: Vec<String>,
 }
 
 /// `rel` with its first component lowercased (the home name is compared ignoring case).
@@ -405,18 +411,48 @@ impl Private {
         let u = user.to_ascii_lowercase();
         let homes: Vec<String> = cfg.users.iter().map(|x| x.name.to_ascii_lowercase()).collect();
         let allow = if homes.contains(&u) { vec![u] } else { Vec::new() };
-        Private { homes, allow }
+        Private { homes, allow, rw: Vec::new() }
+    }
+
+    /// READ-ONLY by name: `for_user` plus the given `shares`, paths inside OTHER users' homes
+    /// that were shared with `user`. Each path (a file or a folder; a folder opens its children)
+    /// is added to `allow` with the home name lowercased, as `peer_private` does, so every other
+    /// path of every home stays blocked and `hides_dir` lets the user walk only the parent chain.
+    /// `Private` has no read/write split: the caller must keep writes closed (S8). Paths that are
+    /// empty, contain `..`, or do not start in a known home are ignored. Empty list = `for_user`.
+    pub fn for_user_with_shares<S: AsRef<str>>(cfg: &Config, user: &str, shares: &[S]) -> Private {
+        let mut p = Private::for_user(cfg, user);
+        for s in shares {
+            let t = s.as_ref().trim_matches('/');
+            if t.is_empty() || t.split('/').any(|c| c.is_empty() || c == "..") {
+                continue;
+            }
+            let l = lower_head(t);
+            let head = l.split('/').next().unwrap_or("");
+            if p.homes.iter().any(|h| h == head) && !p.allow.contains(&l) {
+                p.allow.push(l);
+            }
+        }
+        p
     }
 
     /// Every home blocked, nothing allowed (audit redaction, pages that show no home content).
     pub fn all_homes(cfg: &Config) -> Private {
-        Private { homes: cfg.users.iter().map(|x| x.name.to_ascii_lowercase()).collect(), allow: Vec::new() }
+        Private { homes: cfg.users.iter().map(|x| x.name.to_ascii_lowercase()).collect(), allow: Vec::new(), rw: Vec::new() }
+    }
+
+    /// True when `rel` lies inside a path that was shared readwrite with this principal.
+    pub fn rw_covers(&self, rel: &str) -> bool {
+        let l = lower_head(rel);
+        self.rw.iter().any(|a| paths::covers(a, &l))
     }
 
     /// The path as it may be written to an audit log: inside any home only the home name is kept
     /// (`nick/(private)`), so a log reader learns no note titles or folder names from it.
     pub fn redact(&self, path: &str) -> String {
-        let head = path.split('/').next().unwrap_or("");
+        // F3: normalize first (`./alice/x.md`, `//alice/x.md`, `@alice/x.md`).
+        let comps: Vec<&str> = path.split('/').filter(|c| !c.is_empty() && *c != ".").collect();
+        let head = comps.first().map(|c| c.strip_prefix('@').unwrap_or(c)).unwrap_or("");
         if !head.is_empty() && self.homes.iter().any(|h| h.eq_ignore_ascii_case(head)) {
             format!("{head}/(private)")
         } else {
@@ -461,6 +497,8 @@ pub fn home_owner<'a>(cfg: &'a Config, folder: &str) -> Option<&'a str> {
     cfg.users.iter().find(|u| u.name.eq_ignore_ascii_case(head)).map(|u| u.name.as_str())
 }
 
+/// Owner-made shares live in user-shares.toml and in PeerGrants rows with granted_by = owner, and
+/// are deliberately not subject to this function.
 /// Refuse `folder` as a grant (user, token or peer grant) for `grantee` when it lies inside
 /// another user's home. A folder that merely covers homes (the root) is fine: the rule at use
 /// time keeps homes out. `grantee` is compared ignoring case.
@@ -507,8 +545,8 @@ pub struct Config {
     /// (the authority they sign). Optional; without it the `Host` header of each request is used,
     /// which gives no protection against replay of a signed pairing request to a third server.
     pub peer_host: Option<String>,
-    /// `[[inbox_schema]]` entries. Empty: the built-in default (`status::default_schema`) applies.
-    pub inbox_schema: Vec<InboxSchema>,
+    /// `[[note_schema]]` entries. Empty: the built-in default (`status::default_schema`) applies.
+    pub note_schema: Vec<NoteSchema>,
     /// `bind = "0.0.0.0:8787"`: the address `vault serve` listens on when neither `--bind` nor
     /// `VAULT_BIND` is given. Absent: 127.0.0.1:8787.
     pub bind: Option<String>,
@@ -598,7 +636,7 @@ impl Default for Config {
             user_settings: UsersConfig::default(),
             allow_http_loopback: false,
             peer_host: None,
-            inbox_schema: Vec::new(),
+            note_schema: Vec::new(),
             bind: None,
             audit_reads: AuditReads::default(),
             trash_max_mb: DEFAULT_TRASH_MAX_MB,
@@ -663,8 +701,9 @@ struct RawFile {
     users: Vec<RawUser>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tokens: Vec<RawToken>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    inbox_schema: Vec<InboxSchema>,
+    // `inbox_schema` is the old key; a live vault.toml that still uses it keeps loading.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", alias = "inbox_schema")]
+    note_schema: Vec<NoteSchema>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -701,7 +740,8 @@ struct RawToken {
     label: String,
     user: String,
     sha256: String,
-    #[serde(default)]
+    /// Empty (omitted): the token inherits its user's current grants.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     grants: Vec<RawGrant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expires_at: Option<u64>,
@@ -781,6 +821,17 @@ pub fn intersect(a: &[Grant], b: &[Grant]) -> Vec<Grant> {
         }
     }
     out
+}
+
+/// Effective grants of a stored token for its user. A token with no declared grants inherits
+/// the user's CURRENT grants (empty never means "no access"); a token with declared grants is
+/// narrowed by intersection, so it can never exceed the user.
+pub fn token_effective_grants(declared: &[Grant], user_grants: &[Grant]) -> Vec<Grant> {
+    if declared.is_empty() {
+        user_grants.to_vec()
+    } else {
+        intersect(declared, user_grants)
+    }
 }
 
 /// True when `user_grants` allow `wanted` on its whole folder subtree.
@@ -920,8 +971,8 @@ impl Config {
         let mut access = raw.access;
         access.validate().map_err(invalid)?;
         raw.user_settings.validate().map_err(invalid)?;
-        let mut inbox_schema = raw.inbox_schema;
-        validate_schemas(&mut inbox_schema).map_err(invalid)?;
+        let mut note_schema = raw.note_schema;
+        validate_schemas(&mut note_schema).map_err(invalid)?;
         let max_note_kb = raw.max_note_kb.unwrap_or(DEFAULT_MAX_NOTE_KB);
         if !(1..=DEFAULT_MAX_NOTE_KB).contains(&max_note_kb) {
             return Err(invalid(format!(
@@ -943,7 +994,7 @@ impl Config {
             user_settings: raw.user_settings,
             allow_http_loopback: raw.peer.as_ref().map(|p| p.allow_http_loopback).unwrap_or(false),
             peer_host,
-            inbox_schema,
+            note_schema,
             bind,
             audit_reads: raw.audit_reads.unwrap_or_default(),
             trash_max_mb: raw.trash_max_mb.unwrap_or(DEFAULT_TRASH_MAX_MB).max(1),
@@ -1029,7 +1080,7 @@ impl Config {
                     answer_access: self.token_answer_access.contains(&t.label),
                 })
                 .collect(),
-            inbox_schema: self.inbox_schema.clone(),
+            note_schema: self.note_schema.clone(),
         };
         let text = toml::to_string(&raw).map_err(|e| VaultError::internal(format!("serialize config: {e}")))?;
         // A uniquely named temp file (pid and counter), created new: two writers never share one.
@@ -1111,7 +1162,7 @@ impl Config {
         }
         let user = self.user(&t.user).filter(|u| u.is_active())?;
         let mut effective = t.clone();
-        effective.grants = intersect(&t.grants, &user.grants);
+        effective.grants = token_effective_grants(&t.grants, &user.grants);
         effective.private = Private::for_user(self, &t.user);
         Some(effective)
     }
