@@ -423,7 +423,7 @@ fn note_view(state: &AppState, headers: &HeaderMap, access: &ViewAccess, alias: 
         fm = fm_html,
     );
     let side = view::sidebar(state, access, &mounts::mount_path(alias, path));
-    view::page_response_side(headers, access, &title, "", &page, &side)
+    view::viewer_response(headers, access, &title, "", &page, &side)
 }
 
 fn dir_page(state: &AppState, headers: &HeaderMap, access: &ViewAccess, alias: &str, peer: &str, rel: &str, rows: Vec<(String, String)>) -> Response {
@@ -443,7 +443,7 @@ fn dir_page(state: &AppState, headers: &HeaderMap, access: &ViewAccess, alias: &
     );
     let current = if rel.is_empty() { format!("@{alias}") } else { mounts::mount_path(alias, rel) };
     let side = view::sidebar(state, access, &current);
-    view::page_response_side(headers, access, &title, "", &page, &side)
+    view::viewer_response(headers, access, &title, "", &page, &side)
 }
 
 fn grants_view(state: &AppState, headers: &HeaderMap, access: &ViewAccess, token: &Token, alias: &str, peer: &str, v: &Value) -> Response {

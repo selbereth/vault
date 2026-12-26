@@ -191,7 +191,7 @@ async fn a_logged_in_human_sees_a_remote_note_fetched_as_the_acting_user() {
     assert!(r.body.contains("Remote content from") && r.body.contains(&w.bro_host), "{}", r.body);
     // The remote text is untrusted: raw HTML is escaped, the CSP is the viewer's own.
     assert!(!r.body.contains("<script>alert"), "{}", r.body);
-    assert!(r.header("content-security-policy").contains("script-src 'none'"));
+    assert!(r.header("content-security-policy").contains("script-src 'sha256-"));
     assert!(r.body.contains("href=\"/view/@bob/projects/demo/a.md?raw=1\""), "{}", r.body);
 
     // ?raw=1 is the stored text, as text/plain.

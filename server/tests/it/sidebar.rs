@@ -33,7 +33,7 @@ async fn tree_shows_only_granted_folders_and_marks_the_current_note() {
     assert!(s.contains("href=\"/view/projects/sub/n.md\" class=\"cur\" aria-current=\"page\""), "{s}");
     assert!(s.contains("<details open><summary><a href=\"/view/projects/\""), "ancestor open: {s}");
     assert!(s.contains("<details><summary><a href=\"/view/projects/other/\""), "sibling closed: {s}");
-    assert!(r.header("content-security-policy").contains("script-src 'none'"));
+    assert!(r.header("content-security-policy").contains("script-src 'sha256-"), "signed-in viewer page: hash only");
 
     // A grant on a deeper folder shows the path to it and nothing beside it.
     let dave = login(&app, "dave", PW, "10.6.0.2").await;

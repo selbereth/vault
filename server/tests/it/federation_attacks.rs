@@ -1023,7 +1023,7 @@ mod vw {
         assert!(!r.body.contains("href=\"javascript:"), "{}", r.body);
         assert!(!r.body.contains("<img"), "no image element is produced from owner text: {}", r.body);
         assert!(r.body.contains("rel=\"noopener noreferrer nofollow\" href=\"https://phish.example/login\""), "{}", r.body);
-        assert!(r.header("content-security-policy").contains("script-src 'none'"));
+        assert!(r.header("content-security-policy").contains("script-src 'sha256-"));
         // Folder links are built from validated paths only.
         let l = get(&w.grantee, "/view/@bob/projects/demo/", Some(&morgan)).await;
         assert!(!l.body.contains("href=\"/view/@bob/../") && !l.body.contains("%2e%2e"), "{}", l.body);

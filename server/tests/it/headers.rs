@@ -192,7 +192,7 @@ async fn every_route_class_carries_the_full_security_header_set() {
     let mut want_page = want.clone();
     want_page.insert("set-cookie".to_string()); // the CSRF cookie
     assert_eq!(names(&page.headers), want_page, "viewer page");
-    assert!(page.header("content-security-policy").contains("script-src 'none'"), "the viewer keeps its stricter CSP");
+    assert!(page.header("content-security-policy").contains("script-src 'sha256-"), "the viewer allows only its refresh script by hash");
 }
 
 #[tokio::test]

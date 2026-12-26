@@ -1,5 +1,6 @@
-//! Human viewer: `/view/<path>`, `/view` (root), `/search`, `/static/vault.css`, and the HTML
-//! shell shared with the login page.
+//! Human viewer: `/view/<path>`, `/view` (root), `/search`, `/static/vault.css`,
+//! and the HTML shell shared with the login page. Only signed-in note, folder and mount pages
+//! carry the Refresh script, inline, allowed by its sha256 hash alone (`refresh_csp`).
 //!
 //! Who may look:
 //! - A logged-in session sees what its user's grants cover (the same grants as tokens).
@@ -19,7 +20,9 @@ use axum::{
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use crate::{
     audit,
@@ -37,13 +40,17 @@ base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'";
 
 /// Response with the viewer's security headers. `extra` may repeat names (Set-Cookie).
 pub fn respond_bytes(status: StatusCode, ctype: &str, body: Vec<u8>, extra: &[(&str, String)]) -> Response {
+    respond_bytes_csp(status, ctype, body, extra, CSP)
+}
+
+fn respond_bytes_csp(status: StatusCode, ctype: &str, body: Vec<u8>, extra: &[(&str, String)], csp: &str) -> Response {
     let mut b = axum::http::Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, ctype)
         .header("x-content-type-options", "nosniff")
         .header("referrer-policy", "same-origin")
         .header(header::CACHE_CONTROL, "no-store")
-        .header("content-security-policy", CSP);
+        .header("content-security-policy", csp);
     for (k, v) in extra {
         if let Ok(val) = axum::http::HeaderValue::from_str(v) {
             b = b.header(*k, val);
@@ -476,6 +483,172 @@ fn csrf_for(headers: &HeaderMap, secure: bool) -> (String, Option<String>) {
     }
 }
 
+/// Header markup of the Refresh button. Hidden until the script shows it, so a browser without
+/// scripts never sees a button that does nothing.
+const REFRESH_UI: &str = "<span class=\"refresh-wrap\"><button type=\"button\" class=\"refresh\" data-refresh hidden>Refresh</button>\
+<span id=\"refresh-status\" class=\"refresh-status\" role=\"status\" aria-live=\"polite\"></span></span>";
+
+/// The viewer CSP for a page that carries `REFRESH_JS` inline: that one script, by hash, and no other.
+pub fn refresh_csp() -> String {
+    let hash = STANDARD.encode(Sha256::digest(REFRESH_JS.as_bytes()));
+    CSP.replace("script-src 'none'", &format!("script-src 'sha256-{hash}'"))
+}
+
+/// Inline script for the Refresh button, placed at the end of the body (after the button exists).
+/// Not served as a file: the CSP allows it by hash only.
+/// It re-fetches the current URL and swaps in the `<main>` and sidebar.
+pub const REFRESH_JS: &str = r##"(function () {
+  "use strict";
+  var btn = document.querySelector("[data-refresh]");
+  var out = document.getElementById("refresh-status");
+  var main = document.querySelector("main");
+  if (!btn || !out || !main) return;
+  btn.hidden = false;
+  var busy = false;
+
+  function say(text, kind, link) {
+    out.textContent = text;
+    if (link) {
+      var a = document.createElement("a");
+      a.href = link.href;
+      a.textContent = link.text;
+      out.appendChild(document.createTextNode(" "));
+      out.appendChild(a);
+    }
+    out.className = "refresh-status" + (kind ? " " + kind : "");
+  }
+  function clock() {
+    return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+  function keyOf(d) {
+    var a = d.querySelector("summary a");
+    var s = d.querySelector("summary");
+    return a ? a.getAttribute("href") : (s ? s.textContent : "");
+  }
+  // Content without folder open state, so a folder the user opened or closed is not "changed".
+  function contentOf(el) {
+    if (!el) return "";
+    var c = el.cloneNode(true);
+    c.querySelectorAll("details").forEach(function (d) { d.removeAttribute("open"); });
+    return c.innerHTML;
+  }
+  // Fields with text or choices the user has not saved. Their page must not be replaced.
+  function unsavedCount() {
+    var n = 0;
+    main.querySelectorAll("input, textarea, select").forEach(function (el) {
+      if (el.tagName === "SELECT") {
+        Array.prototype.forEach.call(el.options, function (o) { if (o.selected !== o.defaultSelected) n++; });
+      } else if (el.type === "checkbox" || el.type === "radio") {
+        if (el.checked !== el.defaultChecked) n++;
+      } else if (el.type !== "hidden" && el.type !== "submit" && el.type !== "button" && el.value !== el.defaultValue) {
+        n++;
+      }
+    });
+    return n;
+  }
+
+  function refresh() {
+    if (busy) return;
+    if (unsavedCount() > 0) {
+      say("You have unsaved text on this page, so it was not refreshed. Copy it, then refresh again.", "error");
+      return;
+    }
+    busy = true;
+    btn.disabled = true;
+    say("Checking for changes...", "");
+    var startUrl = location.href;
+    var startPath = location.pathname;
+    var x = window.scrollX, y = window.scrollY;
+    var oldSide = document.querySelector("nav.side");
+    var oldMainContent = contentOf(main);
+    var oldSideContent = contentOf(oldSide);
+    var open = {};
+    if (oldSide) {
+      oldSide.querySelectorAll("details").forEach(function (d) { open[keyOf(d)] = d.open; });
+    }
+
+    fetch(startUrl, { cache: "no-store", credentials: "same-origin", headers: { Accept: "text/html" } })
+      .then(function (res) {
+        var landed = new URL(res.url || startUrl, location.href).pathname;
+        if (landed === "/login" && startPath !== "/login") throw { kind: "login" };
+        if (res.status === 404) throw { kind: "gone" };
+        if (!res.ok) throw { kind: "http", status: res.status };
+        return res.text();
+      })
+      .then(function (html) {
+        var doc = new DOMParser().parseFromString(html, "text/html");
+        var newMain = doc.querySelector("main");
+        if (!newMain) throw { kind: "http", status: 0 };
+        var newSide = doc.querySelector("nav.side");
+        if (!!newSide !== !!oldSide) {
+          // The sidebar appeared or vanished, so the page layout changed. Reload to show it.
+          say("The folder list changed shape, so the page is reloading.", "");
+          location.reload();
+          return;
+        }
+        var mainChanged = contentOf(newMain) !== oldMainContent;
+        var sideChanged = contentOf(newSide) !== oldSideContent;
+        if (mainChanged) main.innerHTML = newMain.innerHTML;
+        if (sideChanged && newSide) {
+          newSide.querySelectorAll("details").forEach(function (d) {
+            var k = keyOf(d);
+            if (Object.prototype.hasOwnProperty.call(open, k)) d.open = open[k];
+          });
+          oldSide.replaceWith(newSide);
+        }
+        if (doc.title) document.title = doc.title;
+        window.scrollTo(x, y);
+        if (mainChanged || sideChanged) {
+          say("Changes found and loaded (checked " + clock() + ").", "ok");
+        } else {
+          say("No changes (checked " + clock() + ").", "");
+        }
+      })
+      .catch(function (e) {
+        if (e && e.kind === "login") {
+          say("Your sign-in has expired, so the page was not refreshed.", "error",
+            { href: "/login?next=" + startPath, text: "Log in again" });
+        } else if (e && e.kind === "gone") {
+          say("This note or folder no longer exists (deleted or moved, or you no longer have access). The page is unchanged.", "error");
+        } else if (e && e.kind === "http") {
+          say("Could not refresh (the server answered " + e.status + "). The page is unchanged.", "error");
+        } else {
+          say("Could not reach the server. The page is unchanged.", "error");
+        }
+      })
+      .then(function () {
+        busy = false;
+        btn.disabled = false;
+      });
+  }
+
+  btn.addEventListener("click", refresh);
+})();
+"##;
+
+/// A viewer page (note, folder or mounted folder): the shell and the sidebar. A signed-in page also
+/// gets the Refresh button and its inline script (hash-allowed); share-link pages get neither and
+/// keep `script-src 'none'`.
+pub(crate) fn viewer_response(headers: &HeaderMap, access: &Access, title: &str, head_extra: &str, body: &str, side: &str) -> Response {
+    let (csrf, set_cookie) = csrf_for(headers, util::is_https(headers));
+    let live = matches!(access, Access::Session { .. });
+    let nav = if live { format!("{REFRESH_UI}{}", nav_for(access, &csrf)) } else { nav_for(access, &csrf) };
+    let mut html = shell_side(title, head_extra, &nav, body, side);
+    let csp = if live {
+        if let Some(at) = html.rfind("</body>") {
+            html.insert_str(at, &format!("<script>{REFRESH_JS}</script>"));
+        }
+        refresh_csp()
+    } else {
+        CSP.to_string()
+    };
+    let mut extra = Vec::new();
+    if let Some(c) = set_cookie {
+        extra.push(("set-cookie", c));
+    }
+    respond_bytes_csp(StatusCode::OK, "text/html; charset=utf-8", html.into_bytes(), &extra, &csp)
+}
+
 fn nav_for(access: &Access, csrf: &str) -> String {
     match access {
         Access::Session { user, .. } => format!(
@@ -569,7 +742,7 @@ fn folder_page(state: &AppState, headers: &HeaderMap, access: &Access, list: &Li
         title = esc(&title),
     );
     let side = sidebar(state, access, &list.folder);
-    page_response_side(headers, access, &title, "", &body, &side)
+    viewer_response(headers, access, &title, "", &body, &side)
 }
 
 /// " · Share" link to the share dialog, only for a signed-in user looking at a path in their own home.
@@ -667,7 +840,7 @@ fn note_page(state: &AppState, headers: &HeaderMap, access: &Access, r: &ReadRes
         share = share_link(state, access, &r.path),
     );
     let side = sidebar(state, access, &r.path);
-    page_response_side(headers, access, &title, &head_extra, &body, &side)
+    viewer_response(headers, access, &title, &head_extra, &body, &side)
 }
 
 /// Most entries (folders and notes) the sidebar tree shows; the rest sit behind "more..." links.
@@ -899,6 +1072,7 @@ const CSS: &str = r#":root{--bg:#fbfaf7;--fg:#1d1d1b;--muted:#6b6a63;--line:#e2d
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#17181a;--fg:#e8e6df;--muted:#9a988f;--line:#33353a;--accent:#8ab4e0;--code:#222428;--err:#ff8a8a}}
 :root[data-theme="dark"]{--bg:#17181a;--fg:#e8e6df;--muted:#9a988f;--line:#33353a;--accent:#8ab4e0;--code:#222428;--err:#ff8a8a}
 *{box-sizing:border-box}
+html{overflow-anchor:none}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 a{color:var(--accent)}
 .top{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;padding:.6rem 16px;border-bottom:1px solid var(--line)}
@@ -907,6 +1081,13 @@ a{color:var(--accent)}
 .who{color:var(--muted);font-size:.9rem}
 .ok{color:#2a7a3a}
 .logout button,.login button{font:inherit;padding:.35rem .8rem;border-radius:6px;border:1px solid var(--line);background:var(--code);color:var(--fg);cursor:pointer}
+.refresh{font:inherit;font-size:.9rem;padding:.3rem .7rem;border-radius:6px;border:1px solid var(--line);background:var(--code);color:var(--fg);cursor:pointer}
+.refresh:disabled{opacity:.6;cursor:wait}
+.refresh-wrap{display:inline-flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+.refresh-status{font-size:.85rem;color:var(--muted)}
+.refresh-status.ok{color:#2a7a3a}
+.refresh-status.error{color:var(--err)}
+@media (max-width:760px){.refresh{min-height:2.75rem;padding:.5rem .9rem}}
 main{max-width:52rem;margin:0 auto;padding:1rem 16px 3rem}
 h1{font-size:1.6rem;margin:.4rem 0 .6rem}
 h2{font-size:1.15rem}
