@@ -232,7 +232,7 @@ fn csrf_input(csrf: &str) -> String {
 
 /// The page in the viewer shell (header, search, account, logout, sidebar), with the form token the
 /// forms carry.
-fn render(state: &AppState, who: &Who, status: StatusCode, headers: &HeaderMap, title: &str, body: impl FnOnce(&str) -> String) -> Response {
+fn render(state: &AppState, who: &Who, status: StatusCode, headers: &HeaderMap, title: &str, current: &str, body: impl FnOnce(&str) -> String) -> Response {
     let cfg = state.config();
     let token = cfg.session_principal(&who.user).unwrap_or(crate::config::Token {
         label: format!("session:{}", who.user),
@@ -242,7 +242,7 @@ fn render(state: &AppState, who: &Who, status: StatusCode, headers: &HeaderMap, 
         private: Default::default(),
     });
     let access = Access::Session { token, user: who.user.clone() };
-    view::page_with_csrf(state, headers, &access, status, title, body)
+    view::page_with_csrf(state, headers, &access, status, title, current, body)
 }
 
 fn status_class(s: RequestStatus) -> &'static str {
@@ -329,7 +329,7 @@ async fn list_page(State(state): State<Arc<AppState>>, peer: Peer, headers: Head
             .map(|i| identity::group4(&identity::fingerprint_hex(&i.verifying_key().to_bytes())))
             .map(|f| format!("<p class=\"muted\">This server's key fingerprint: <code>{}</code></p>", esc(&f)))
             .unwrap_or_default();
-        render(&state, &who, StatusCode::OK, &headers, "Access requests", |_| {
+        render(&state, &who, StatusCode::OK, &headers, "Access requests", "/access", |_| {
             format!(
                 "<h1>Access requests</h1>{flash}<p class=\"muted\">People on other servers who ask to see some of your folders. Nothing is shared until you grant it. \
 To ask someone else, use <a href=\"/account/access\">your outgoing requests</a>.</p>\
@@ -400,7 +400,7 @@ fn detail_response(state: &AppState, who: &Who, headers: &HeaderMap, id: &str, s
     let code = if open { answer::issue_confirm_code(&state.data_dir, &who.user, id, now).ok() } else { None };
     let policy = inbound::load_policy(&state.data_dir, &who.user).unwrap_or_default();
     let choices = if open { folder_choices(&cfg, &who.user, &r, key_verified, now) } else { Vec::new() };
-    render(state, who, status, headers, "Access request", |csrf| {
+    render(state, who, status, headers, "Access request", "/access", |csrf| {
         let mut b = String::new();
         b.push_str("<p class=\"crumbs\"><a href=\"/access\">Access requests</a></p><h1>Access request</h1>");
         b.push_str(&flash);
@@ -715,7 +715,7 @@ fn account_response(state: &AppState, who: &Who, headers: &HeaderMap, status: St
     let reg = Registry::load(&state.data_dir).unwrap_or_default();
     let out = outbound::list(&state.data_dir, &who.user, None).unwrap_or_default();
     let enabled = cfg.access.enabled;
-    render(state, who, status, headers, "Ask for access", |csrf| {
+    render(state, who, status, headers, "Ask for access", "/account/access", |csrf| {
         let mut b = String::from("<p class=\"crumbs\"><a href=\"/account\">Account</a></p><h1>Ask another server for access</h1>");
         b.push_str(&flash);
         if !enabled {
@@ -914,7 +914,7 @@ async fn admin_page(State(state): State<Arc<AppState>>, peer: Peer, headers: Hea
         let introduced = reg.peers.iter().filter(|p| p.status == PeerStatus::Introduced).count();
         let ac = &cfg.access;
         let blocked = if ac.block_hosts.is_empty() { "none".to_string() } else { ac.block_hosts.iter().map(|h| esc(h)).collect::<Vec<_>>().join(", ") };
-        render(&state, &who, StatusCode::OK, &headers, "Access overview", |_| {
+        render(&state, &who, StatusCode::OK, &headers, "Access overview", "/access", |_| {
             format!(
                 "<p class=\"crumbs\"><a href=\"/admin/users\">Users</a></p><h1>Access requests: overview</h1>\
 <p class=\"muted\">Counts only. What people ask for, why, and what they were given is between them. The administrator cannot read it here and cannot answer for anyone.</p>\

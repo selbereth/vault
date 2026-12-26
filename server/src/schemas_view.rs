@@ -47,7 +47,7 @@ struct Flash {
 fn page_response(state: &AppState, who: &Who, headers: &HeaderMap, status: StatusCode, flash: Flash) -> Response {
     let list = schema_ops::list(state.store.data_dir(), &who.token);
     let access = Access::Session { token: who.token.clone(), user: who.user.clone() };
-    view::page_with_csrf(state, headers, &access, status, "Note rules", |csrf| {
+    view::page_with_csrf(state, headers, &access, status, "Note rules", "/account/schemas", |csrf| {
         let csrf_in = format!("<input type=\"hidden\" name=\"csrf\" value=\"{}\">", esc(csrf));
         let mut out = String::from("<h1>Note rules</h1>\
 <p>Rules for folders in your home. Every note written there must meet them, whoever writes it. \
@@ -66,7 +66,7 @@ A rule can add required fields or fill in defaults; the server's own rules still
                     out.push_str("<p>No rules yet.</p>");
                 }
                 if !rules.is_empty() {
-                    out.push_str("<table><thead><tr><th>Folder</th><th>Stamp author</th><th>Fields</th><th></th></tr></thead><tbody>");
+                    out.push_str("<ul class=\"items\">");
                 }
                 for r in &rules {
                     let folder = r["folder"].as_str().unwrap_or("");
@@ -86,8 +86,10 @@ A rule can add required fields or fill in defaults; the server's own rules still
                         })
                         .unwrap_or_default();
                     out.push_str(&format!(
-                        "<tr><td><code>{f}</code></td><td>{s}</td><td>{d}</td><td>\
-<form method=\"post\" action=\"/account/schemas/remove\" style=\"display:inline\">{csrf_in}<input type=\"hidden\" name=\"folder\" value=\"{fv}\"><button type=\"submit\">Remove</button></form></td></tr>",
+                        "<li class=\"item\"><h3 class=\"item-name\"><code>{f}</code></h3><dl>\
+<div><dt>Stamp author</dt><dd>{s}</dd></div>\
+<div><dt>Fields</dt><dd>{d}</dd></div></dl>\
+<p class=\"item-actions\"><form method=\"post\" action=\"/account/schemas/remove\">{csrf_in}<input type=\"hidden\" name=\"folder\" value=\"{fv}\"><button type=\"submit\">Remove</button></form></p></li>",
                         f = esc(folder),
                         s = esc(stamp),
                         d = esc(&if fields.is_empty() { "none".to_string() } else { fields.join(", ") }),
@@ -95,7 +97,7 @@ A rule can add required fields or fill in defaults; the server's own rules still
                     ));
                 }
                 if !rules.is_empty() {
-                    out.push_str("</tbody></table>");
+                    out.push_str("</ul>");
                 }
             }
             Err(e) => out.push_str(&banner(false, &e.message)),

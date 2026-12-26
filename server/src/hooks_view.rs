@@ -49,7 +49,7 @@ struct Flash {
 fn page_response(state: &AppState, who: &Who, headers: &HeaderMap, status: StatusCode, flash: Flash) -> Response {
     let list = hook_ops::list(state.store.data_dir(), &who.token);
     let access = Access::Session { token: who.token.clone(), user: who.user.clone() };
-    view::page_with_csrf(state, headers, &access, status, "Hooks", |csrf| {
+    view::page_with_csrf(state, headers, &access, status, "Hooks", "/account/hooks", |csrf| {
         let csrf_in = format!("<input type=\"hidden\" name=\"csrf\" value=\"{}\">", esc(csrf));
         let mut out = String::from("<h1>Hooks</h1>\
 <p>A hook calls a webhook when notes in the folders you choose change. It hears only about notes you can read. \
@@ -65,12 +65,12 @@ Note contents are never sent. Private, local and link-local addresses need an ad
                     out.push_str("<p>No hooks yet.</p>");
                 }
                 if !hooks.is_empty() {
-                    out.push_str("<table><thead><tr><th>Name</th><th>Folders</th><th>Events</th><th>Destination</th><th>Secret headers</th><th>Status</th><th></th></tr></thead><tbody>");
+                    out.push_str("<ul class=\"items\">");
                 }
                 for h in &hooks {
                     let name = h["name"].as_str().unwrap_or("");
                     let folders: Vec<String> = h["folders"].as_array().map(|a| a.iter().map(|f| f.as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
-                    let folders = folders.iter().map(|f| if f.is_empty() { "/".to_string() } else { f.clone() }).collect::<Vec<_>>().join(", ");
+                    let folders = folders.iter().map(|f| format!("<code>{}</code>", esc(if f.is_empty() { "/" } else { f }))).collect::<Vec<_>>().join("<br>");
                     let events = h["events"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
                     let events = if events.is_empty() { "all".to_string() } else { events };
                     let secrets = h["secret_header_names"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
@@ -80,11 +80,17 @@ Note contents are never sent. Private, local and link-local addresses need an ad
                         _ => format!("locked: {}", h["status"]["reason"].as_str().unwrap_or("")),
                     };
                     out.push_str(&format!(
-                        "<tr><td>{n}</td><td><code>{f}</code></td><td>{e}</td><td><code>{u}</code></td><td>{s}</td><td>{st}<br><a href=\"/account/hooks/secret/{nv}\">Secrets</a></td><td>\
-<form method=\"post\" action=\"/account/hooks/test\" style=\"display:inline\">{csrf_in}<input type=\"hidden\" name=\"name\" value=\"{nv}\"><button type=\"submit\">Test</button></form> \
-<form method=\"post\" action=\"/account/hooks/remove\" style=\"display:inline\">{csrf_in}<input type=\"hidden\" name=\"name\" value=\"{nv}\"><button type=\"submit\">Remove</button></form></td></tr>",
+                        "<li class=\"item\"><h3 class=\"item-name\">{n}</h3><dl>\
+<div><dt>Folders</dt><dd>{f}</dd></div>\
+<div><dt>Events</dt><dd>{e}</dd></div>\
+<div><dt>Destination</dt><dd><code>{u}</code></dd></div>\
+<div><dt>Secret headers</dt><dd>{s}</dd></div>\
+<div><dt>Status</dt><dd>{st}</dd></div></dl>\
+<p class=\"item-actions\"><a href=\"/account/hooks/secret/{nv}\">Secrets</a>\
+<form method=\"post\" action=\"/account/hooks/test\">{csrf_in}<input type=\"hidden\" name=\"name\" value=\"{nv}\"><button type=\"submit\">Test</button></form>\
+<form method=\"post\" action=\"/account/hooks/remove\">{csrf_in}<input type=\"hidden\" name=\"name\" value=\"{nv}\"><button type=\"submit\">Remove</button></form></p></li>",
                         n = esc(name),
-                        f = esc(&folders),
+                        f = folders,
                         e = esc(&events),
                         u = esc(h["url"].as_str().unwrap_or("")),
                         s = esc(&if secrets.is_empty() { "none".to_string() } else { secrets }),
@@ -93,7 +99,7 @@ Note contents are never sent. Private, local and link-local addresses need an ad
                     ));
                 }
                 if !hooks.is_empty() {
-                    out.push_str("</tbody></table>");
+                    out.push_str("</ul>");
                 }
             }
             Err(e) => out.push_str(&banner(false, &e.message)),
@@ -240,7 +246,7 @@ fn secret_response(state: &AppState, who: &Who, headers: &HeaderMap, name: &str,
     }
     let status = hook_secrets::status_of(&hook_secrets::read_key(state.store.data_dir()), &hook);
     let status_text = status.text();
-    view::page_with_csrf(state, headers, &access, StatusCode::OK, "Hook secrets", |csrf| {
+    view::page_with_csrf(state, headers, &access, StatusCode::OK, "Hook secrets", "/account/hooks", |csrf| {
         let csrf_in = format!("<input type=\"hidden\" name=\"csrf\" value=\"{}\">", esc(csrf));
         let mut out = format!("<h1>Secrets for {}</h1>", esc(name));
         out.push_str("<p>Values are stored encrypted and are never shown again. Leave a box empty to keep the stored value.</p>");

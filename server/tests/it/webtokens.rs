@@ -178,7 +178,7 @@ async fn limited_user_sees_only_his_folders_in_the_picker() {
         assert!(page.body.contains(o), "{o}");
     }
     assert!(page.body.contains("<option value=\"90d\" selected>"));
-    assert!(page.body.contains("<nav class=\"side\""), "sidebar layout kept");
+    assert!(page.body.contains("<nav class=\"account-nav\""), "account sidebar");
     assert!(page.header("content-security-policy").contains("script-src 'none'") && !page.body.contains("<script"));
     // Anonymous and share visitors get no tokens section.
     let anon = send(&app, "GET", "/account", &[], "").await;

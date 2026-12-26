@@ -158,7 +158,7 @@ fn page_response(state: &AppState, who: &Who, headers: &HeaderMap, status: Statu
     let mine = user_share_ops::list_shares(&cfg, &state.store, &state.data_dir, &who.token, now);
     let theirs = user_share_ops::shared_with_me(&cfg, &state.store, &state.data_dir, &who.token, now);
     let access = Access::Session { token: who.token.clone(), user: who.user.clone() };
-    view::page_with_csrf(state, headers, &access, status, "Shares", |csrf| {
+    view::page_with_csrf(state, headers, &access, status, "Shares", "/account/shares", |csrf| {
         let csrf_in = format!("<input type=\"hidden\" name=\"csrf\" value=\"{}\">", esc(csrf));
         let mut out = String::from("<h1>Shares</h1>");
         if let Some((ok, m)) = &flash.note {

@@ -138,7 +138,7 @@ pub(crate) fn account_response(state: &AppState, headers: &HeaderMap, user: &str
 <label>New password (at least {min} characters) <input name=\"new_password\" type=\"password\" autocomplete=\"new-password\" minlength=\"{min}\" required></label>\
 <label>New password again <input name=\"confirm_password\" type=\"password\" autocomplete=\"new-password\" minlength=\"{min}\" required></label>\
 <button type=\"submit\">Change password</button></form>\
-<p class=\"muted\">Your other logins end when you change it. Agent tokens are not affected.</p>{tokens}<p><a href=\"/account/shares\">Share files and folders</a> · <a href=\"/account/access\">Ask another server for access</a> · <a href=\"/access\">Requests to you</a></p>",
+<p class=\"muted\">Your other logins end when you change it. Agent tokens are not affected.</p>{tokens}",
         user = esc(user),
         tokens = crate::webtokens::section_html(&state.config(), user, &csrf),
         csrf = esc(&csrf),
@@ -148,7 +148,7 @@ pub(crate) fn account_response(state: &AppState, headers: &HeaderMap, user: &str
     crate::admin_view::note_role(&state.config(), user);
     crate::access::view::note_pending(&state.data_dir, &state.config(), user);
     let access = Access::Session { token, user: user.to_string() };
-    let side = sidebar(state, &access, "");
+    let side = account_side(state, user, "/account");
     let html = shell_side("Account", "", &nav_for(&access, &csrf), &body, &side);
     let mut extra = Vec::new();
     if let Some(c) = set_cookie {
@@ -664,12 +664,43 @@ fn nav_for(access: &Access, csrf: &str) -> String {
     }
 }
 
-/// A page with the viewer shell, the sidebar tree and a form token (`body` gets the token that
-/// the page's forms must carry). `status` is the response status.
-pub(crate) fn page_with_csrf(state: &AppState, headers: &HeaderMap, access: &Access, status: StatusCode, title: &str, body: impl FnOnce(&str) -> String) -> Response {
+/// The account sidebar: every user setting page the user can use (admin entries only for admins),
+/// `current` marked, and a link back to the notes. Replaces the folder tree on account pages.
+pub(crate) fn account_side(state: &AppState, user: &str, current: &str) -> String {
+    let admin = state.config().user(user).is_some_and(|u| u.is_active() && u.role == crate::config::Role::Admin);
+    let mut items: Vec<(&str, &str)> = vec![
+        ("/account", "Password and agent tokens"),
+        ("/account/shares", "Shares"),
+        ("/account/hooks", "Hooks and secrets"),
+        ("/account/schemas", "Note rules"),
+        ("/account/access", "Ask another server for access"),
+        ("/access", "Requests to you"),
+    ];
+    if admin {
+        items.push(("/admin/users", "Users"));
+    }
+    let links: String = items
+        .iter()
+        .map(|(href, label)| {
+            let cur = if *href == current { " aria-current=\"page\"" } else { "" };
+            format!("<li><a href=\"{href}\"{cur}>{label}</a></li>")
+        })
+        .collect();
+    format!(
+        "<aside class=\"side\"><nav class=\"account-nav\" aria-label=\"Account\"><p><a href=\"/view/\">← Back to notes</a></p>\
+<h2>Account</h2><ul>{links}</ul></nav></aside>"
+    )
+}
+
+/// A page with the viewer shell, the account sidebar (`current` is the section's path) and a form
+/// token (`body` gets the token that the page's forms must carry). `status` is the response status.
+pub(crate) fn page_with_csrf(state: &AppState, headers: &HeaderMap, access: &Access, status: StatusCode, title: &str, current: &str, body: impl FnOnce(&str) -> String) -> Response {
     let (csrf, set_cookie) = csrf_for(headers, util::is_https(headers));
     let body = body(&csrf);
-    let side = sidebar(state, access, "");
+    let side = match access {
+        Access::Session { user, .. } => account_side(state, user, current),
+        Access::Share { .. } => String::new(),
+    };
     let html = shell_side(title, "", &nav_for(access, &csrf), &body, &side);
     let mut extra = Vec::new();
     if let Some(c) = set_cookie {
@@ -1222,6 +1253,19 @@ label.opt,.login label.opt,.form label.opt{display:flex;flex-direction:row;align
 .newtoken{border:1px solid var(--ok);background:var(--ok-bg);border-radius:var(--radius);padding:.2rem 1.2rem 1rem}
 .tokenbox{width:100%;max-width:none;font:.9rem ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:.55rem .65rem;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
 @media (max-width:600px){main{padding:.8rem 16px 2rem}h1{font-size:1.35rem}.who{display:none}}
+
+.items{list-style:none;margin:.4rem 0 1rem;padding:0;display:grid;gap:.8rem}
+.item{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:.7rem 1rem;min-width:0;overflow-wrap:anywhere}
+.item-name{margin:0 0 .4rem;font-size:1rem;overflow-wrap:anywhere}
+.item dl{margin:0;display:grid;gap:.35rem}
+.item dl>div{display:grid;grid-template-columns:minmax(7rem,9rem) minmax(0,1fr);gap:.6rem;align-items:baseline}
+.item dt{color:var(--muted);font-size:.9rem}
+.item dd{margin:0;min-width:0;overflow-wrap:anywhere;word-break:break-word}
+.item dd code,.item h3 code{overflow-wrap:anywhere;word-break:break-all;white-space:normal}
+.item-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.7rem 0 0}
+.item-actions form{margin:0}
+@media (max-width:600px){.item dl>div{grid-template-columns:1fr;gap:.1rem}}
+.account-nav a[aria-current="page"]{color:var(--fg);font-weight:600;text-decoration:none}
 "#;
 
 #[cfg(test)]
