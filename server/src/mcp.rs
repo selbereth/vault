@@ -383,6 +383,15 @@ pub fn user_tool_defs() -> Value {
             &["path"]
         ),
         tool(
+            "delete_folder",
+            "Move a folder to the trash, with its subfolders and every file in it (notes and other files). An empty folder (no files at any depth) needs only path; one that holds files is refused unless recursive=true. List it first if you are not sure what is in it. Needs a readwrite grant on the folder. The root, users' home folders and the root of a folder shared with you cannot be deleted. Does not work on folders on another server.",
+            json!({
+                "path": prop("Folder path, e.g. morgan/projects/old-thing."),
+                "recursive": { "type": "boolean", "description": "true also deletes the files inside. Required when the folder is not empty." }
+            }),
+            &["path"]
+        ),
+        tool(
             "move",
             "Move a note from path to to (rename or relocate). Needs readwrite on both the source and the destination folder. Refuses to overwrite an existing destination unless overwrite=true (the old destination note then goes to trash). Content is kept exactly; links in other notes are not rewritten.",
             json!({

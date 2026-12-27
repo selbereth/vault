@@ -460,3 +460,19 @@ fn audit_row_has_the_recipient_as_actor_and_a_redacted_path() {
         assert!(!text.contains(leak), "audit leaks {leak}: {text}");
     }
 }
+
+#[test]
+fn delete_folder_works_below_a_share_root_only() {
+    let (dir, store, _cfg) = fixture("delfolder", "");
+    add(&dir, "quinn/plans", "ann", Access::ReadWrite);
+    let ann = session(&dir, "ann");
+    run(&store, &ann, "write", json!({ "path": "@quinn/plans/sub/x.md", "content": "x" })).unwrap();
+    refused(&store, &ann, "delete_folder", json!({ "path": "@quinn/plans", "recursive": true }));
+    refused(&store, &ann, "delete_folder", json!({ "path": "@quinn", "recursive": true }));
+    // the owner cannot remove the home itself either
+    refused(&store, &session(&dir, "quinn"), "delete_folder", json!({ "path": "quinn", "recursive": true }));
+    let r = run(&store, &ann, "delete_folder", json!({ "path": "@quinn/plans/sub", "recursive": true })).unwrap();
+    assert_eq!(r["path"], "@quinn/plans/sub");
+    assert!(!dir.join("notes/quinn/plans/sub").exists());
+    assert!(dir.join("notes/quinn/plans/a.md").exists());
+}

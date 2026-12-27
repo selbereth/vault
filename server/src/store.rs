@@ -446,6 +446,16 @@ pub struct DeleteResult {
 }
 
 #[derive(Debug, Serialize)]
+pub struct DeleteFolderResult {
+    pub path: String,
+    pub deleted: bool,
+    /// Files of any kind that went to the trash with the folder, at any depth.
+    pub files: usize,
+    /// Folders below the deleted one.
+    pub folders: usize,
+}
+
+#[derive(Debug, Serialize)]
 pub struct MoveResult {
     pub from: String,
     pub to: String,
@@ -635,7 +645,10 @@ pub(crate) fn move_file_with(
     let tmp = PathBuf::from(tmp);
     let res = (|| -> std::io::Result<()> {
         let meta = fs::symlink_metadata(src)?;
-        if meta.file_type().is_symlink() {
+        if meta.is_dir() {
+            let _ = fs::remove_dir_all(&tmp);
+            copy_tree(src, &tmp)?;
+        } else if meta.file_type().is_symlink() {
             let _ = fs::remove_file(&tmp);
             std::os::unix::fs::symlink(fs::read_link(src)?, &tmp)?;
         } else {
@@ -648,7 +661,7 @@ pub(crate) fn move_file_with(
         fs::rename(&tmp, dst)
     })();
     if let Err(e) = res {
-        let _ = fs::remove_file(&tmp);
+        let _ = remove_entry(&tmp);
         return Err(e);
     }
     if let Some(dir) = dst.parent() {
@@ -656,7 +669,49 @@ pub(crate) fn move_file_with(
             let _ = d.sync_all();
         }
     }
-    fs::remove_file(src)
+    remove_entry(src)
+}
+
+/// Remove a file, symlink or whole folder. Symlinks are never followed.
+fn remove_entry(p: &Path) -> std::io::Result<()> {
+    if fs::symlink_metadata(p)?.is_dir() {
+        fs::remove_dir_all(p)
+    } else {
+        fs::remove_file(p)
+    }
+}
+
+/// Copy a folder, keeping symlinks as links and fsyncing every file.
+fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+    create_private_dirs(dst)?;
+    for ent in fs::read_dir(src)? {
+        let ent = ent?;
+        let (from, to) = (ent.path(), dst.join(ent.file_name()));
+        let kind = ent.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&from, &to)?;
+        } else if kind.is_symlink() {
+            std::os::unix::fs::symlink(fs::read_link(&from)?, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+            fs::File::open(&to)?.sync_all()?;
+        }
+    }
+    fs::File::open(dst)?.sync_all()
+}
+
+/// What lies below a folder: every non-folder entry and every folder, symlinks not followed.
+fn walk_tree(dir: &Path, files: &mut Vec<PathBuf>, folders: &mut usize) -> std::io::Result<()> {
+    for ent in fs::read_dir(dir)? {
+        let ent = ent?;
+        if ent.file_type()?.is_dir() {
+            *folders += 1;
+            walk_tree(&ent.path(), files, folders)?;
+        } else {
+            files.push(ent.path());
+        }
+    }
+    Ok(())
 }
 
 impl Store {
@@ -1017,7 +1072,7 @@ impl Store {
     pub fn purge_trash_at(&self, now_ms: u128, keep: Option<&Path>) -> usize {
         let lim = self.limits();
         let Ok(rd) = fs::read_dir(&self.trash_dir) else { return 0 };
-        let mut items: Vec<(u128, u64, PathBuf)> = Vec::new();
+        let mut items: Vec<(u128, u64, usize, PathBuf)> = Vec::new();
         for ent in rd.flatten() {
             let path = ent.path();
             // In-flight cross-device copies (`*.part`) are not trash entries yet.
@@ -1031,14 +1086,23 @@ impl Store {
                 .and_then(|n| n.split('-').next())
                 .and_then(|d| d.parse::<u128>().ok())
                 .unwrap_or(0);
-            items.push((stamp, meta.len(), path));
+            // A deleted folder is one entry: it counts with all its files and goes as a whole.
+            let (size, files) = if meta.is_dir() {
+                let (mut files, mut folders) = (Vec::new(), 0);
+                let _ = walk_tree(&path, &mut files, &mut folders);
+                let size = files.iter().filter_map(|f| fs::symlink_metadata(f).ok()).map(|m| m.len()).sum();
+                (size, files.len())
+            } else {
+                (meta.len(), 1)
+            };
+            items.push((stamp, size, files, path));
         }
         items.sort();
         let keep_age_ms = lim.trash_keep_secs as u128 * 1000;
         let mut total: u64 = items.iter().map(|i| i.1).sum();
-        let mut count = items.len();
+        let mut count: usize = items.iter().map(|i| i.2).sum();
         let mut removed = 0;
-        for (stamp, size, path) in &items {
+        for (stamp, size, files, path) in &items {
             if keep.is_some_and(|k| k == path) {
                 continue;
             }
@@ -1047,10 +1111,10 @@ impl Store {
             if !(too_old || too_big) {
                 break;
             }
-            if fs::remove_file(path).is_ok() {
+            if remove_entry(path).is_ok() {
                 removed += 1;
                 total = total.saturating_sub(*size);
-                count -= 1;
+                count -= files;
             }
         }
         removed
@@ -1589,6 +1653,49 @@ impl Store {
         self.forget_usage(&Self::usage_key(token, &rel));
         self.changed(token, Kind::Deleted, &rel, None);
         Ok(DeleteResult { path: rel, deleted: true })
+    }
+
+    /// Soft delete of a folder: it moves to `.trash/` as one entry, structure kept. Needs a
+    /// readwrite grant on the folder. A folder that holds any file needs `recursive`; one that
+    /// holds nothing but folders does not. The root and users' homes are never deleted.
+    pub fn delete_folder(&self, token: &Token, path: &str, recursive: bool) -> Result<DeleteFolderResult> {
+        let rel = paths::normalize(path)?;
+        if rel.is_empty() {
+            return Err(VaultError::bad_request("a folder path is required; the root cannot be deleted"));
+        }
+        let _guard = self.lock();
+        let abs = self.file_target(token, &rel, Access::ReadWrite)?;
+        if !rel.contains('/') && token.private.homes.contains(&rel.to_ascii_lowercase()) {
+            return Err(VaultError::forbidden(format!("'{rel}' is a user's home folder and cannot be deleted")));
+        }
+        if self.is_symlink(&rel) {
+            return Err(VaultError::bad_request("cannot delete a symlinked folder"));
+        }
+        if !abs.is_dir() {
+            return Err(VaultError::not_found(format!("no folder '{rel}'")));
+        }
+        let (mut files, mut folders) = (Vec::new(), 0);
+        walk_tree(&abs, &mut files, &mut folders)?;
+        if !files.is_empty() && !recursive {
+            return Err(VaultError::conflict(format!(
+                "folder '{rel}' is not empty ({} files); pass recursive=true to delete it with everything in it",
+                files.len()
+            )));
+        }
+        // Named before the move: the change listener is told about every note that goes.
+        let notes: Vec<String> = files
+            .iter()
+            .filter_map(|f| f.strip_prefix(&abs).ok()?.to_str())
+            .filter(|f| f.ends_with(".md") && !f.split('/').any(|c| c.starts_with('.')))
+            .map(|f| paths::join(&rel, f))
+            .collect();
+        self.move_to_trash(&abs)?;
+        self.after_write(token, &rel, 0);
+        self.forget_usage(&Self::usage_key(token, &rel));
+        for note in &notes {
+            self.changed(token, Kind::Deleted, note, None);
+        }
+        Ok(DeleteFolderResult { path: rel, deleted: true, files: files.len(), folders })
     }
 
     /// Move (rename) a note. Needs readwrite on source and destination. Content is kept as-is.

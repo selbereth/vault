@@ -38,6 +38,8 @@ pub struct Args {
     #[serde(alias = "destination", alias = "target")]
     pub to: Option<String>,
     pub overwrite: Option<bool>,
+    /// `delete_folder`: also delete what the folder holds.
+    pub recursive: Option<bool>,
     /// Share links: lifetime in days (1 or more, default 14).
     pub expires_in_days: Option<u64>,
     /// Share links: `true` creates a link that never expires (do not combine with `expires_in_days`).
@@ -197,6 +199,7 @@ pub fn dispatch(store: &Store, token: &Token, op: &str, a: &Args) -> Result<Valu
             )?)
         }
         "delete" => serde_json::to_value(store.delete(token, need_path(a)?)?),
+        "delete_folder" => serde_json::to_value(store.delete_folder(token, need_path(a)?, a.recursive.unwrap_or(false))?),
         "backlinks" => serde_json::to_value(store.backlinks(token, need_path(a)?)?),
         "move" => {
             let to = a
@@ -245,7 +248,7 @@ fn local_owner_op(store: &Store, token: &Token, op: &str, a: &Args) -> Option<Re
     if matches!(op, "share" | "share_create" | "share_revoke" | "share_with" | "revoke_share") {
         return Some(Err(VaultError::forbidden("shared paths cannot be shared again; '@owner/...' only the owner shares")));
     }
-    if matches!(op, "write" | "edit" | "delete" | "move") {
+    if matches!(op, "write" | "edit" | "delete" | "delete_folder" | "move") {
         return Some(local_owner_write(store, token, op, a, hit, to_hit));
     }
     let (owner, tail) = hit?;
@@ -272,7 +275,7 @@ fn local_owner_write(
     let now = crate::util::now_secs();
     let (owner, tail) = hit.ok_or_else(ro)?;
     let note = |tail: &str| -> Result<String> { crate::paths::note_path(&local_store_path(&owner, tail)?) };
-    let rel = note(&tail)?;
+    let rel = if op == "delete_folder" { local_store_path(&owner, &tail)? } else { note(&tail)? };
     let rel_to = if op == "move" {
         let (o2, t2) = to_hit.ok_or_else(ro)?;
         if o2 != owner {
@@ -297,7 +300,7 @@ fn local_owner_write(
     let below = |p: &str| rw.iter().any(|s| inside(p, s) && lc(p) != *s);
     match op {
         "write" | "edit" => shielded(&rel)?,
-        "delete" => {
+        "delete" | "delete_folder" => {
             shielded(&rel)?;
             if !below(&rel) {
                 return Err(VaultError::forbidden("the root of a share cannot be deleted by the recipient"));
@@ -324,6 +327,7 @@ fn local_owner_write(
             serde_json::to_value(store.edit(&t, &rel, old, a.new.as_deref().unwrap_or(""), a.expected_checksum.as_deref())?).map_err(ser)?
         }
         "delete" => serde_json::to_value(store.delete(&t, &rel)?).map_err(ser)?,
+        "delete_folder" => serde_json::to_value(store.delete_folder(&t, &rel, a.recursive.unwrap_or(false))?).map_err(ser)?,
         _ => serde_json::to_value(store.move_note(&t, &rel, rel_to.as_deref().unwrap_or(""), a.overwrite.unwrap_or(false))?).map_err(ser)?,
     };
     for k in ["path", "from", "to"] {
@@ -464,7 +468,7 @@ fn share_op(store: &Store, token: &Token, op: &str, a: &Args) -> Result<Value> {
 }
 
 /// Tool names exposed over MCP. Each is also a valid `/api/<op>` name.
-pub const OPS: [&str; 20] = [
+pub const OPS: [&str; 21] = [
     "list",
     "find",
     "read",
@@ -472,6 +476,7 @@ pub const OPS: [&str; 20] = [
     "write",
     "edit",
     "delete",
+    "delete_folder",
     "move",
     "backlinks",
     "whoami",
@@ -492,7 +497,7 @@ pub const OPS: [&str; 20] = [
 pub fn is_audited(op: &str) -> bool {
     matches!(
         op,
-        "write" | "edit" | "delete" | "move" | "share" | "share_create" | "share_revoke" | "share_with" | "revoke_share"
+        "write" | "edit" | "delete" | "delete_folder" | "move" | "share" | "share_create" | "share_revoke" | "share_with" | "revoke_share"
     )
 }
 

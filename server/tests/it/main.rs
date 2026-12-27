@@ -12,6 +12,7 @@ mod access_review_fixes;
 mod access_settings;
 mod access_view;
 mod account_links;
+mod delete_folder;
 mod admin_open_invite;
 mod admin_users_http;
 mod admin_users_view;
